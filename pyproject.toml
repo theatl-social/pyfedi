@@ -1,6 +1,6 @@
 [project]
 name = "pyfedi"
-version = "1.8.11+peachpie.20261107"
+version = "1.9.4+peachpie.20261208"
 description = "PieFed - A federated discussion and link aggregation platform"
 readme = "README.md"
 license = { text = "AGPL-3.0" }
@@ -26,7 +26,9 @@ dependencies = [
     "cryptography~=50.0.0",
     "Bootstrap-Flask==2.5.0",
     "arrow~=1.4.0",
-    "pyld==2.0.4",
+    "pyld~=3.3.0",
+    "pyotp",
+    "segno",
     "boto3~=1.39.0",
     "markdown2==2.5.5",
     "beautifulsoup4~=4.15.0",
@@ -62,7 +64,7 @@ dependencies = [
     "rich",
     "gunicorn",
     "tatsu==5.13.2",
-    "pendulum~=3.2.0",
+    "pendulum~=3.3.0",
     "py-svg-hush~=0.3.0",
     "fastfeedparser~=0.6.0",
     "pwinput",

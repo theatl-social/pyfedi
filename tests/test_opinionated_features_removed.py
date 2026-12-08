@@ -32,6 +32,9 @@ def test_classifier_columns_are_never_used_at_runtime(attribute):
     "admin_votes", "admin_votes_for_noone", "admin_votes_serial_downvoters",
     "voting_clusters", "user_voting_patterns", "user_voting_patterns_down",
     "user_post_timing", "_get_user_same_name",
+    # upstream v1.9.4 additions, removed on the 2026-12-08 merge
+    "admin_votes_without_posting", "admin_old_silent_voters", "admin_old_silent_voters_weekly",
+    "email_old_silent_voters_report", "find_alt_accounts",
 ])
 def test_opinionated_tools_have_no_executable_entry_points(identifier):
     offenders = [
@@ -47,6 +50,7 @@ def test_opinionated_tools_have_no_executable_entry_points(identifier):
     "ignore_reposters", "reposter_override", "user.reposter", "from_reposter",
     "filter='liability'", "bot_challenge", "voting_patterns", "post_timing",
     "posting_pattern", "comment_pattern", "same_user_name", "admin_votes",
+    "old_silent_voters", "votes_without_posting",
 ])
 def test_templates_have_no_classifier_controls_or_suspicion_tools(needle):
     offenders = [str(p.relative_to(ROOT)) for p in TEMPLATES if needle in p.read_text()]
@@ -89,3 +93,16 @@ def test_content_review_has_no_score_or_account_age_inferences():
     assert not any(isinstance(n, ast.Attribute) and n.attr in {"score", "down_votes", "created"} for n in ast.walk(fn))
     ui = (ROOT / "app/templates/admin/content.html").read_text()
     assert 'value="trash"' not in ui and 'value="spammy"' not in ui
+
+
+@pytest.mark.parametrize("name", [
+    "account_bursts.sql", "old_voters_by_community.sql",
+    "old_voters_by_community_in_the_last_week.sql", "votes_without_posting.sql",
+])
+def test_investigation_sql_is_not_shipped(name):
+    assert not (ROOT / "app/sql" / name).exists(), f"Investigation query is back: app/sql/{name}"
+
+
+def test_no_alt_account_cli_command():
+    offenders = [str(p.relative_to(ROOT)) for p in SOURCES if "find-alt-accounts" in p.read_text()]
+    assert not offenders, f"Same-username alt-account finder is back: {offenders}"

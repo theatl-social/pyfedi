@@ -229,6 +229,109 @@ The repository includes comprehensive test infrastructure:
 
 ### Merge History
 
+- **2026-12-08 -- upstream PieFed v1.9.4**
+- Branch: `20261208/merge-upstream-v194`; upstream tag `v1.9.4` (`0cb54417e`,
+  201 non-merge commits since v1.8.11). Based on `e64046e3f` (the PR #108
+  scripts.js hotfix head, which `:latest` is built from), not `main`.
+  Fork version `1.9.4-peachpie-20261208` / `1.9.4+peachpie.20261208`.
+- **Not taken:** 8 commits on `upstream/v1.9.x` past the tag, no version bump.
+  Two of them, both dated 2026-12-08, add migrations the release forgot
+  ("missing migration", "default_compaction"), so that branch is still moving.
+- Taken from upstream:
+  - **Federated blocklists.** `/blocklists`, `/blocklist/*`, the `/b/<actor>`
+    ActivityPub actor and collections, `%name` webfinger, and `/api/alpha/blocklist*`.
+  - **TOTP two-factor auth** with trusted devices (`pyotp`, `segno`). Deletion
+    routes are owner-scoped and CSRF-checked.
+  - **LD-signature hardening.** Local JSON-LD contexts, `jsonld_loader`,
+    `pyld` 2.0.4 -> 3.3, the `refresh-jsonld-contexts` CLI, and
+    `LDSignature.verified_document()` in the inbox.
+  - **Admin mass ban and auto ban.** Auto ban accepts remote-admin bans from
+    listed instances, optionally filtered by keyword. Only the issuing instance
+    can reverse a ban it caused. Off unless configured.
+  - **API:** user filters, `user/block/list_all`.
+  - **Federation and UI:** Tombstones for deleted posts and comments, community
+    deletion as a celery task, the `activity_is_type()` helper, a dev
+    send-activity tool, and markdown task lists (`input` allowed in the
+    sanitizer only as `type=checkbox`).
+  - **Cron:** `daily_maintenance` now calls `checkpoint()` between steps,
+    releasing the DB connection.
+  - **Deps:** pendulum 3.3.
+- **Migrations:** 4 upstream + `merge_20261208_v194`. An upgrade from
+  `merge_20261104_v1811` applies `17f1fd2970a4` (blocklists), `747528f748ff`
+  (TOTP), `ffc32c599e6c` (voting indexes), `d1dce63596e0` (AP id columns
+  varchar 100 -> 255, metadata-only in PG), then the merge.
+  - **`ffc32c599e6c` builds two indexes on `post_vote` / `post_reply_vote`
+    without CONCURRENTLY.** Writes to those tables block until the builds
+    finish, so plan the deploy for it.
+  - `d1dce63596e0` gained the same idempotent
+    `DROP MATERIALIZED VIEW IF EXISTS post_view CASCADE` that `544946659eb7`
+    has. `tests/test_migration_float_ranking.py` caught it.
+- **Kept removed** (they arrived with the merge, some through auto-merge):
+  - `votes_without_posting` and `old_silent_voters` (+ weekly) admin pages,
+    their emailed report, SQL and templates
+  - `account_bursts.sql`
+  - the `find-alt-accounts` CLI (a same-username alt finder)
+  - `pwn_bots` in daily maintenance
+  - liability and reposter filters in maintenance and the API utils
+  - `check_anoobis` on feed routes
+  - c2pa
+  - the "memes" -> `low_quality` rule
+  - `ai_check_result` in post templates
+  - Extended `tests/test_opinionated_features_removed.py` (the names are present
+    in v1.9.4, so it fails against upstream).
+  - **Left in:** upstream's "notable accounts" (`get_notable_accounts()`, an
+    `author_link notable` CSS class for names listed in an optional
+    `notable.txt`). It is inert here: no file, no styling.
+- **Fork behaviour kept over upstream:**
+  - SP-036 teaser escaping.
+  - `pause_federation_key()`. Upstream still puts `SECRET_KEY` in the key in the
+    inbox, `send-queue` and `reopen`.
+  - SP-006 `retrieve_metadata_of_url`, over upstream's `opengraph_parse`.
+  - SP-009 / SP-019.
+  - The content filter's token-vs-punctuation matching. Upstream moved to plain
+    substring matching, so "elon" matches "melon".
+  - The vote lock TTL, `cached_modlist_*`, the cron/SP-004 CLI patches, and
+    `sync_remote_gallery`.
+- **Fork divergence closed:**
+  - **webfinger** is now upstream's `webfinger()` + `process_webfinger_request()`.
+    This gains the banned-instance 403 and a 60 s memoize; the ALLOWLIST_INTENSE
+    gate is unchanged.
+  - The inbox `Announce` path for **user actors** (microblog boosts) is back. Our
+    older resolution had kept a branch that only knew communities and feeds.
+- **Kept although upstream dropped it:** the "author has blocked the requesting
+  instance" 401 on `post_ap` / `comment_ap`. Upstream silently removed it inside
+  its v1.8.0 "gallery posts" commit (`449ffac0d`). It now sits ahead of
+  upstream's new Tombstone branches.
+- **Upstream defects fixed or not imported:**
+  - a breakpoint stub in the inbox (`if actor_id.startswith('https://s.rimu.geek.nz'): pass`)
+  - `blocklist/routes.py` shadowing the imported `referrer`
+  - a redundant inner `send_email` import
+  - unused `title_lower`
+  - Merge artifacts fixed: duplicate `/modlog` and `/user/logout` API functions,
+    a duplicated `delete_rss_feed_post` and `test_indents_in_fenced_code`, and
+    `community_delete` running the inline delete after dispatching the new task.
+- **Tests:**
+  - Upstream's new `tests/api/` (HTTP-level, SQLite) needed a SECRET_KEY of 32+
+    characters for SP-003.
+  - **It fails on any non-UTC host.** `authorise_api_user()` compares a token's
+    `iat` with `password_updated_at.timestamp()`, and `.timestamp()` reads a
+    naive UTC datetime as local time. The code is identical upstream. Production
+    and CI run in UTC; run locally with `TZ=UTC`.
+  - Two fork test stubs were updated for new upstream signatures: Redis `set`,
+    and `segregate_instance_stickies`.
+- **Verification:**
+  - ruff clean; the star-import undefined-name check (1516 F405 hits) found 0
+    undefined names; djlint 321 files, 0 errors; all 321 templates compile,
+    every `url_for` resolves, no `len(`.
+  - Single migration head.
+  - Route surface 634 -> 669: 0 removed, 35 added (blocklists, TOTP, API,
+    admin mass/auto ban, `/favicon.ico`, the dev send-activity tool, image
+    dimensions).
+  - `tests/security/` **234 passed**; guards green.
+  - `scripts/js_browser_smoke.py` passed.
+  - Full suite (`TZ=UTC`): **1 failed / 1248 passed / 92 skipped**, against a
+    baseline of 1 / 1134 / 96. The failure is the known macOS `PicklingError`.
+
 - **2026-11-07 -- hotfix: v1.8.11 merge broke all browser JavaScript**
 - Branch: `20261107/fix-scripts-js-merge`. Version `1.8.11-peachpie-20261107`.
 - Reported in production: the mobile 3-line menu did nothing, and filters did

@@ -211,6 +211,17 @@ def register(app):
         db.session.commit()
         print("Admin keys have been reset")
 
+    @app.cli.command("refresh-jsonld-contexts")
+    def refresh_jsonld_contexts():
+        """Re-download the bundled JSON-LD context files (activitystreams, security/v1)."""
+        from app.jsonld_loader import download_bundled_contexts
+        try:
+            written = download_bundled_contexts()
+        except Exception as e:
+            raise click.ClickException(f'Failed to download contexts: {e}')
+        for filename, url in written.items():
+            print(f'{filename} <- {url}')
+
     @app.cli.command("init-db")
     @click.option(
         "--interactive", default="yes", help="Create admin user during setup."
@@ -1557,57 +1568,62 @@ def register(app):
             clean_up_tmp,
         )
 
+        def checkpoint(label):
+            # Release db.session's connection between steps. Steps use their own sessions and can take a long time,
+            # during which db.session's connection would otherwise sit 'idle in transaction' and get killed by the DB
+            # server / pgbouncer / network, causing the next db.session query to fail. Sometimes, on some servers, occasionally.
+            db.session.remove()
+            print(f'{label} {datetime.now()}')
+
         if not current_app.debug:
-            sleep(
-                uniform(0, 10)
-            )  # Cron jobs are not very granular so there is a danger all instances will send in the same instant. A random delay avoids this.
-        print(f"1 {datetime.now()}")
-        if get_setting("enable_instance_chooser", False):
+            sleep(uniform(0, 10))  # Cron jobs are not very granular so there is a danger all instances will send in the same instant. A random delay avoids this.
+        checkpoint('1')
+        if get_setting('enable_instance_chooser', False):
             refresh_instance_chooser()
-        print(f"2 {datetime.now()}")
+        checkpoint('2')
         cleanup_old_notifications()
-        print(f"3 {datetime.now()}")
+        checkpoint('3')
         cleanup_old_read_posts()
-        print(f"4 {datetime.now()}")
+        checkpoint('4')
         cleanup_send_queue()
-        print(f"5 {datetime.now()}")
+        checkpoint('5')
         process_expired_bans()
-        print(f"6 {datetime.now()}")
+        checkpoint('6')
         remove_old_community_content()
         remove_old_bot_content()
-        print(f"7 {datetime.now()}")
+        checkpoint('7')
         update_hashtag_counts()
-        print(f"8 {datetime.now()}")
+        checkpoint('8')
         update_community_stats()
-        print(f"9 {datetime.now()}")
+        checkpoint('9')
         cleanup_old_voting_data()
-        print(f"10 {datetime.now()}")
+        checkpoint('10')
         unban_expired_users()
-        print(f"11 {datetime.now()}")
+        checkpoint('11')
         sync_defederation_subscriptions()
-        print(f"12 {datetime.now()}")
+        checkpoint('12')
         check_instance_health.delay()
-        print(f"13 {datetime.now()}")
+        checkpoint('13')
         monitor_healthy_instances.delay()
-        print(f"14 {datetime.now()}")
+        checkpoint('14')
         recalculate_user_attitudes()
-        print(f"15 {datetime.now()}")
+        checkpoint('15')
         calculate_community_activity_stats()
-        print(f"16 {datetime.now()}")
+        checkpoint('16')
         cleanup_old_activitypub_logs()
-        print(f"17 {datetime.now()}")
-        if get_setting("auto_add_remote_communities", False):
+        checkpoint('17')
+        if get_setting('auto_add_remote_communities', False):
             add_remote_communities()
-            print(f"18 {datetime.now()}")
+            checkpoint('18')
         clean_up_tmp()
-        print(f"19 {datetime.now()}")
-        delete_old_soft_deleted_content()  # 35 mins
-        print(f"20 {datetime.now()}")
-        archive_old_posts()  # 2 hours
-        print(f"21 {datetime.now()}")
+        checkpoint('19')
+        delete_old_soft_deleted_content()   # 35 mins
+        checkpoint('20')
+        archive_old_posts()                 # 2 hours
+        checkpoint('21')
         archive_old_users()
-        print(f"22 {datetime.now()}")
-        print(f"Finished {datetime.now()}")
+        checkpoint('22')
+        checkpoint('Finished')
 
         log_cron_task_to_db("daily_maintenance")
 
@@ -1723,86 +1739,85 @@ def register(app):
         publish_scheduled_posts()
 
     def publish_scheduled_posts():
-        for post in Post.query.filter(
-            Post.status == POST_STATUS_SCHEDULED,
-            Post.deleted == False,
-            Post.scheduled_for != None,
-        ):
-            if post.timezone is None:
-                post.timezone = post.author.timezone
-            if post.scheduled_for and post.timezone:
-                date_with_tz = post.scheduled_for.replace(
-                    tzinfo=ZoneInfo(post.timezone)
-                )
-                if date_with_tz.astimezone(ZoneInfo("UTC")) > utcnow(naive=False):
-                    continue
-                if post.repeat and post.repeat != "none":
-                    next_occurrence = post.scheduled_for + find_next_occurrence(post)
-                else:
-                    next_occurrence = None
-                # One shot scheduled post
-                if not next_occurrence:
-                    post.status = POST_STATUS_PUBLISHED
-                    post.scheduled_for = None
-                    post.posted_at = utcnow()
-                    post.edited_at = None
-                    post.title = render_from_tpl(post.title)
-                    if post.type == POST_TYPE_POLL:
-                        poll = Poll.query.get(post.id)
-                        time_difference = poll.end_poll - post.created_at
-                        poll.end_poll += time_difference
-                    db.session.commit()
+            for post in Post.query.filter(Post.status == POST_STATUS_SCHEDULED, Post.deleted == False,
+                                          Post.scheduled_for != None):
+                if post.timezone is None:
+                    post.timezone = post.author.timezone
+                if post.scheduled_for and post.timezone:
+                    date_with_tz = post.scheduled_for.replace(tzinfo=ZoneInfo(post.timezone))
+                    if date_with_tz.astimezone(ZoneInfo('UTC')) > utcnow(naive=False):
+                        continue
+                    if post.repeat and post.repeat != 'none':
+                        next_occurrence = post.scheduled_for + find_next_occurrence(post)
+                    else:
+                        next_occurrence = None
+                    # One shot scheduled post
+                    if not next_occurrence:
+                        post.status = POST_STATUS_PUBLISHED
+                        post.scheduled_for = None
+                        post.posted_at = utcnow()
+                        post.edited_at = None
+                        post.title = render_from_tpl(post.title)
+                        if post.type == POST_TYPE_POLL:
+                            poll = Poll.query.get(post.id)
+                            time_difference = poll.end_poll - post.created_at
+                            poll.end_poll += time_difference
+                        db.session.commit()
 
-                    # Federate post
-                    task_selector("make_post", post_id=post.id)
+                        # Federate post
+                        task_selector('make_post', post_id=post.id)
 
-                    # create Notification()s for all the people subscribed to this post.community, post.author, post.topic_id and feed
-                    notify_about_post(post)
+                        # create Notification()s for all the people subscribed to this post.community, post.author, post.topic_id and feed
+                        notify_about_post(post)
 
-                # Scheduled post with multiple occurences
-                else:
-                    # Create a new instance and copy all fields
-                    scheduled_post = Post()
-                    for column in post.__table__.columns:
-                        setattr(scheduled_post, column.name, getattr(post, column.name))
-                    scheduled_post.id = None
-                    scheduled_post.ap_id = None
-                    scheduled_post.scheduled_for = None
-                    scheduled_post.posted_at = utcnow()
-                    scheduled_post.edited_at = None
-                    scheduled_post.status = POST_STATUS_PUBLISHED
-                    scheduled_post.title = render_from_tpl(scheduled_post.title)
-                    scheduled_post.flair = post.flair
-                    scheduled_post.tags = post.tags
-                    db.session.add(scheduled_post)
-                    db.session.commit()
+                    # Scheduled post with multiple occurences
+                    else:
+                        # Create a new instance and copy all fields
+                        scheduled_post = Post()
+                        for column in post.__table__.columns:
+                            setattr(scheduled_post, column.name, getattr(post, column.name))
+                        scheduled_post.id = None
+                        scheduled_post.ap_id = None
+                        scheduled_post.scheduled_for = None
+                        scheduled_post.archived = None
+                        scheduled_post.posted_at = utcnow()
+                        scheduled_post.created_at = utcnow()
+                        scheduled_post.edited_at = None
+                        scheduled_post.reports = 0
+                        scheduled_post.up_votes = 0
+                        scheduled_post.down_votes = 0
+                        scheduled_post.ranking = 0.0
+                        scheduled_post.ranking_scaled = 0.0
+                        scheduled_post.last_active = None
+                        scheduled_post.ip = None
+                        scheduled_post.status = POST_STATUS_PUBLISHED
+                        scheduled_post.title = render_from_tpl(scheduled_post.title)
+                        scheduled_post.flair = post.flair
+                        scheduled_post.tags = post.tags
+                        db.session.add(scheduled_post)
+                        db.session.commit()
 
-                    scheduled_post.generate_ap_id(scheduled_post.community)
-                    # Update the scheduled_for with the next occurrence date
-                    post.scheduled_for = next_occurrence
+                        scheduled_post.generate_ap_id(scheduled_post.community)
+                        # Update the scheduled_for with the next occurrence date
+                        post.scheduled_for = next_occurrence
 
-                    # Small hack to make image urls unique and avoid creating
-                    # a crosspost when scheduling an image post
-                    if post.type == POST_TYPE_IMAGE:
-                        uid = uuid.uuid4().hex
-                        if "?uid=" in post.image.source_url:
-                            post.image.source_url = re.sub(
-                                r"\?uid=.*$", f"?uid={uid}", post.image.source_url
-                            )
-                        else:
-                            post.image.source_url += f"?uid={uid}"
+                        # Small hack to make image urls unique and avoid creating
+                        # a crosspost when scheduling an image post
+                        if post.type == POST_TYPE_IMAGE:
+                            uid = uuid.uuid4().hex
+                            if "?uid=" in post.image.source_url:
+                                post.image.source_url = re.sub(r"\?uid=.*$", f"?uid={uid}", post.image.source_url)
+                            else:
+                                post.image.source_url += f"?uid={uid}"
 
-                    vote = PostVote(
-                        user_id=post.user_id,
-                        post_id=scheduled_post.id,
-                        author_id=scheduled_post.user_id,
-                        effect=1,
-                    )
-                    db.session.add(vote)
-                    db.session.commit()
+                        vote = PostVote(user_id=post.user_id, post_id=scheduled_post.id, author_id=scheduled_post.user_id,
+                                        effect=1)
+                        db.session.add(vote)
+                        db.session.commit()
 
-                    task_selector("make_post", post_id=scheduled_post.id)
-                    notify_about_post(scheduled_post)
+                        task_selector('make_post', post_id=scheduled_post.id)
+                        notify_about_post(scheduled_post)
+
 
     @app.cli.command("send-batched-activities")
     def send_batched_activities_command():

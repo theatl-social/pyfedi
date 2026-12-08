@@ -20,7 +20,7 @@ def test_anonymous_post_list_returns_empty_response_without_language_filters(
         post_utils.db.session, "execute", Mock(return_value=empty_result)
     )
     monkeypatch.setattr(
-        post_utils, "post_ids_to_models", lambda *args: _EmptyPostModels()
+        post_utils, "post_ids_to_models", lambda *args, **kwargs: _EmptyPostModels()
     )
 
     app = create_app(TestConfig)

@@ -70,9 +70,9 @@ def get_private_message_list(auth, data):
 
 
 def get_private_message_conversation(auth, data):
-    page = int(data["page"]) if "page" in data else 1
-    limit = int(data["limit"]) if "limit" in data else 10
-    person_id = int(data["person_id"])
+    page = int(data['page']) if 'page' in data else 1
+    limit = int(data['limit']) if 'limit' in data else 10
+    person_id = int(data['person_id']) if 'person_id' in data else None
 
     if limit > current_app.config["PAGE_LENGTH"]:
         limit = current_app.config["PAGE_LENGTH"]
@@ -82,23 +82,19 @@ def get_private_message_conversation(auth, data):
     conversation = None
     conversation_ids = []
 
-    if "person_id" in data:
-        conversation_ids = db.session.execute(
-            text(
-                "SELECT conversation_id FROM conversation_member WHERE user_id = :person_id"
-            ),
-            {"person_id": person_id},
-        ).scalars()
-
-    joined_conversations = db.session.execute(
-        text(
-            "SELECT conversation_id FROM conversation_member WHERE user_id = :user_id AND joined = :state"
-        ),
-        {"user_id": user_id, "state": True},
-    ).scalars()
-
-    if "conversation_id" in data:
-        conversation = Conversation.query.get(data["conversation_id"])
+    if 'person_id' in data:
+        conversation_ids = db.session.execute(text(
+            "SELECT conversation_id FROM conversation_member WHERE user_id = :person_id"),
+            {"person_id": person_id}).all()
+        conversation_ids = [conv_id[0] for conv_id in conversation_ids]
+    
+    joined_conversations = db.session.execute(text(
+        "SELECT conversation_id FROM conversation_member WHERE user_id = :user_id AND joined = :state"),
+        {"user_id": user_id, "state": True}).all()
+    joined_conversations = [conv_id[0] for conv_id in joined_conversations]
+    
+    if 'conversation_id' in data:
+        conversation = Conversation.query.get(data['conversation_id'])
         conversation_ids = [conversation.id]
         if conversation.id not in joined_conversations:
             raise Exception("User is not a member of this conversation")

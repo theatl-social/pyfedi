@@ -342,6 +342,7 @@ def show_profile(user):
         followers=followers,
         following=following,
         vote_quota_used=vote_quota_used,
+        alternate_url=user.profile_id(),
     )
 
 

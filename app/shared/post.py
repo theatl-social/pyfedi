@@ -49,6 +49,7 @@ from app.shared.tasks import task_selector
 from app.shared.voting import vote_quota_exceeded
 from app.utils import (
     render_template,
+    mark_site_active,
     authorise_api_user,
     shorten_string,
     gibberish,
@@ -324,7 +325,7 @@ def make_post(input, community, type, src, auth=None, uploaded_file=None, upload
     cache.delete_memoized(recently_upvoted_posts, user.id)
 
     community.post_count += 1
-    community.last_active = g.site.last_active = utcnow()
+    community.last_active = utcnow()
     user.post_count += 1
     user.last_seen = utcnow()
     user.ip_address = ip_address()
@@ -334,6 +335,7 @@ def make_post(input, community, type, src, auth=None, uploaded_file=None, upload
     vote = PostVote(user_id=user.id, post_id=post.id, author_id=user.id, effect=1)
     db.session.add(vote)
     db.session.commit()
+    mark_site_active()
 
     try:  # federation is done in edit_post
         post = edit_post(
@@ -633,7 +635,7 @@ def edit_post(input, post: Post, type, src, user=None, auth=None, uploaded_file=
         image_format = current_app.config['MEDIA_IMAGE_FORMAT']
         image_quality = current_app.config['MEDIA_IMAGE_QUALITY']
 
-        if not final_place.endswith('.svg') and not final_place.endswith('.gif') and not is_video_url(final_place):
+        if not final_place.endswith('.svg') and not final_place.endswith('.gif') and not final_place.endswith('.avif') and not is_video_url(final_place):
             img = Image.open(final_place)
             if '.' + img.format.lower() in allowed_extensions:
                 img = ImageOps.exif_transpose(img)

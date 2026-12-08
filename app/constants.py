@@ -1,4 +1,4 @@
-VERSION = "1.8.11-peachpie-20261107"
+VERSION = "1.9.4-peachpie-20261208"
 
 POST_TYPE_LINK = 1
 POST_TYPE_ARTICLE = 2
@@ -73,11 +73,9 @@ NOTIF_FOLLOW_REQUEST = 14  # I have a new followe request
 NOTIF_REPORT = 20  # a user, post, comment, or community have been reported
 
 # --- admin level ---
-NOTIF_REPORT_ESCALATION = (
-    40  # a USER, POST, or COMMENT report has been escalated from mods to admins
-)
+NOTIF_REPORT_ESCALATION = 40  # a USER, POST, or COMMENT report has been escalated from mods to admins
 NOTIF_REGISTRATION = 41  # a new registration / sign up has been generated
-NOTIF_NEW_POST = 42  # a new post needs approval
+NOTIF_NEW_POST = 42         # a new post needs approval
 
 # --model/db default--
 NOTIF_DEFAULT = 999  # default entry
@@ -101,49 +99,47 @@ SRC_PLG = 5  # plugins
 
 APLOG_IN = True
 
-APLOG_MONITOR = (True, "Debug this")
+APLOG_MONITOR = (True, 'Debug this')
 
-APLOG_SUCCESS = (True, "success")
-APLOG_FAILURE = (True, "failure")
-APLOG_IGNORED = (True, "ignored")
-APLOG_PROCESSING = (True, "processing")
+APLOG_SUCCESS = (True, 'success')
+APLOG_FAILURE = (True, 'failure')
+APLOG_IGNORED = (True, 'ignored')
+APLOG_PROCESSING = (True, 'processing')
 
-APLOG_NOTYPE = (True, "Unknown")
-APLOG_DUPLICATE = (True, "Duplicate")
-APLOG_FOLLOW = (True, "Follow")
-APLOG_ACCEPT = (True, "Accept")
-APLOG_DELETE = (True, "Delete")
-APLOG_CHATMESSAGE = (True, "Create ChatMessage")
-APLOG_CREATE = (True, "Create")
-APLOG_UPDATE = (True, "Update")
-APLOG_LIKE = (True, "Like")
-APLOG_DISLIKE = (True, "Dislike")
-APLOG_RATE = (True, "Rate")
-APLOG_QA = (True, "QA")
-APLOG_REPORT = (True, "Report")
-APLOG_USERBAN = (True, "User Ban")
-APLOG_LOCK = (True, "Post Lock")
-APLOG_QUOTEBOOST = (True, "Quote Boost")
+APLOG_NOTYPE = (True, 'Unknown')
+APLOG_DUPLICATE = (True, 'Duplicate')
+APLOG_FOLLOW = (True, 'Follow')
+APLOG_ACCEPT = (True, 'Accept')
+APLOG_DELETE = (True, 'Delete')
+APLOG_CHATMESSAGE = (True, 'Create ChatMessage')
+APLOG_CREATE = (True, 'Create')
+APLOG_UPDATE = (True, 'Update')
+APLOG_LIKE = (True, 'Like')
+APLOG_DISLIKE = (True, 'Dislike')
+APLOG_RATE = (True, 'Rate')
+APLOG_QA = (True, 'QA')
+APLOG_REPORT = (True, 'Report')
+APLOG_USERBAN = (True, 'User Ban')
+APLOG_LOCK = (True, 'Post Lock')
+APLOG_QUOTEBOOST = (True, 'Quote Boost')
 
-APLOG_UNDO_FOLLOW = (True, "Undo Follow")
-APLOG_UNDO_DELETE = (True, "Undo Delete")
-APLOG_UNDO_VOTE = (True, "Undo Vote")
-APLOG_UNDO_USERBAN = (True, "Undo User Ban")
+APLOG_UNDO_FOLLOW = (True, 'Undo Follow')
+APLOG_UNDO_DELETE = (True, 'Undo Delete')
+APLOG_UNDO_VOTE = (True, 'Undo Vote')
+APLOG_UNDO_USERBAN = (True, 'Undo User Ban')
 
-APLOG_ADD = (True, "Add")
-APLOG_REMOVE = (True, "Remove")
-APLOG_MOVE = (True, "Move")
+APLOG_ADD = (True, 'Add')
+APLOG_REMOVE = (True, 'Remove')
+APLOG_MOVE = (True, 'Move')
 
-APLOG_ANNOUNCE = (True, "Announce")
-APLOG_PT_VIEW = (True, "PeerTube View")
+APLOG_ANNOUNCE = (True, 'Announce')
+APLOG_PT_VIEW = (True, 'PeerTube View')
 
 INVITE_APPLY = 1
 INVITE_MEMBERS_ONLY = 2
 INVITE_MODS_ONLY = 3
 INVITE_OWNER_ONLY = 4
 
-ALLOWLIST_WEAK = 0  # A weak allowlist only has the effect of stopping people from adding remote communities from instances outside the list.
-ALLOWLIST_STRONG = (
-    1  # Strong allowlists drop activities from instances not on the list.
-)
-ALLOWLIST_INTENSE = 2  # As above but also drops activities originally authored by non-allowlist instances and relayed on via allowed instances. See can_create_post() for usage.
+ALLOWLIST_WEAK = 0      # A weak allowlist only has the effect of stopping people from adding remote communities from instances outside the list.
+ALLOWLIST_STRONG = 1    # Strong allowlists drop activities from instances not on the list.
+ALLOWLIST_INTENSE = 2   # As above but also drops activities originally authored by non-allowlist instances and relayed on via allowed instances. See can_create_post() for usage.
