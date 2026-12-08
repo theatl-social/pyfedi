@@ -5,10 +5,6 @@ set -e
 
 export FLASK_APP=pyfedi.py
 
-# 1. Start cron daemon in the background (as root)
-echo "Starting cron daemon..."
-cron
-
 # 2. Ensure directories are writable by python user
 mkdir -p /dev/shm/pyfedi /app/logs
 chown -R python:python /dev/shm/pyfedi /app/logs 2>/dev/null || true
@@ -25,7 +21,16 @@ fi
 # echo "Populating community search..."
 # python3 -m flask populate_community_search
 
-# 3. Drop privileges and run the main application as the 'python' user
+# 4. Scheduled jobs (docker.cron), only when CRON=true. Run CRON=true on ONE
+# container (the web one), never on celery or a second web replica, or every
+# job runs once per container. supercronic runs as the python user and inherits
+# this environment. Started after migrations so no job sees an old schema.
+if [[ "${CRON:-}" == [YyTt1]* ]]; then
+  echo "Starting supercronic (CRON=${CRON}) as user 'python'..."
+  gosu python supercronic -quiet -no-reap /app/docker.cron &
+fi
+
+# 5. Drop privileges and run the main application as the 'python' user
 # --no-sync: /app/.venv is root-owned (see entrypoint_celery.sh). This path
 # happens to work without it because the root `flask db upgrade` above already
 # re-synced -- but that step is skipped for SQLite, which would leave the
