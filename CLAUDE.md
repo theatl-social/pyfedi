@@ -332,6 +332,30 @@ The repository includes comprehensive test infrastructure:
   - Full suite (`TZ=UTC`): **1 failed / 1248 passed / 92 skipped**, against a
     baseline of 1 / 1134 / 96. The failure is the known macOS `PicklingError`.
 
+- **Deployed 2026-12-11** as `mikehdev/peachpie-compiled:v1.9.4-peachpie-20261208`
+  (`sha256:bcda75d4...`; **not** `:latest`). Production `docker-compose.yml` now pins
+  that tag for `pyfed` and `celery`. Two commits landed on the branch after the merge:
+  - **Cron fix** (`69f7de732`, cherry-picked from `20261208/fix-cron-supercronic`):
+    supercronic replaces Debian `cron`, which never had a crontab, so
+    `docker.cron` had **never run in production** (`cron_job_log` was empty).
+    Enabled with `environment: CRON: "true"` on the `pyfed` service only, never celery.
+    Before enabling, `.env.pyfed` gained `BOT_CONTENT_RETENTION=-1`,
+    `KEEP_LOCAL_VOTE_DATA_TIME=-1`, `KEEP_REMOTE_VOTE_DATA_TIME=-1` (the code
+    defaults are 6 months, so the first nightly run would have purged old votes and
+    bot content). The owner also approved clearing the stale `send_queue` (19 rows,
+    up to 15 months old) and `activity_batch` (34), and soft-deleting overdue
+    scheduled post 18692, so cron would not federate or publish them.
+    Nightly maintenance still hard-deletes soft-deleted content older than 7 days,
+    old notifications and `read_posts`; orphan files are removed weekly.
+  - **`ffc32c599e6c` builds its indexes `CONCURRENTLY IF NOT EXISTS`** on
+    Postgres (`b5d0823d5`). Production `post_vote`/`post_reply_vote` are 41M/48M
+    rows; upstream's plain `CREATE INDEX` would have blocked vote writes and, since
+    `entrypoint.sh` migrates before gunicorn, kept the site down. Migrations were
+    run in a one-off container
+    (`docker compose run --rm --no-deps -T --entrypoint "" pyfed /app/.venv/bin/flask db upgrade`)
+    while the old containers served: 1m55s, indexes valid (895 MB + 1045 MB).
+  - nodeinfo's version is `@cache.cached(3600)`, so it lags a deploy by up to an hour.
+
 - **2026-11-07 -- hotfix: v1.8.11 merge broke all browser JavaScript**
 - Branch: `20261107/fix-scripts-js-merge`. Version `1.8.11-peachpie-20261107`.
 - Reported in production: the mobile 3-line menu did nothing, and filters did
