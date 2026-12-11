@@ -7,7 +7,7 @@ from wtforms import StringField, PasswordField, SubmitField, HiddenField, Boolea
     TextAreaField, SelectField
 from wtforms.validators import ValidationError, DataRequired, Email, EqualTo, Length
 
-from app.models import User, Community, Feed
+from app.models import User, Community, Feed, Blocklist
 from app.utils import MultiCheckboxField, CaptchaField, get_setting
 
 
@@ -19,6 +19,14 @@ class LoginForm(FlaskForm):
                              render_kw={'title': _l('Minimum length 8, maximum 128')})
     low_bandwidth_mode = BooleanField(_l('Low bandwidth mode'))
     timezone = HiddenField(render_kw={'id': 'timezone'})
+    submit = SubmitField(_l('Log In'))
+
+
+class TotpLoginForm(FlaskForm):
+    code = StringField(_l('Authentication code'), validators=[DataRequired(), Length(min=6, max=6)],
+                       render_kw={'autofocus': True, 'autocomplete': 'one-time-code', 'inputmode': 'numeric',
+                                  'placeholder': _l('6-digit code')})
+    trust_device = BooleanField(_l('Trust this device'))
     submit = SubmitField(_l('Log In'))
 
 
@@ -73,6 +81,10 @@ class RegistrationForm(FlaskForm):
 
         feed = Feed.query.filter(Feed.name == user_name.data.lower(), Feed.ap_id == None).first()
         if feed is not None:
+            raise ValidationError(_('This name is in use already.'))
+
+        blocklist = Blocklist.query.filter(Blocklist.machine_name == user_name.data.lower(), Blocklist.ap_id == None).first()
+        if blocklist is not None:
             raise ValidationError(_('This name is in use already.'))
 
     def validate_password(self, password):

@@ -1676,9 +1676,10 @@ def post_flair_list(post_id):
 
         flair_choices = flair_for_form(post.community.id)
         if not flair_choices:
-            return ""
-
-        flair_objs = [CommunityFlair.query.get(choice[0]) for choice in flair_choices]
+            flair_objs = None
+        else:
+            flair_objs = [CommunityFlair.query.get(choice[0]) for choice in flair_choices]
+        
         post_flair = [flair.id for flair in post.flair]
 
         return render_template('post/_flair_choices.html', post_id=post.id, post_preview=post_preview,
@@ -2468,6 +2469,7 @@ def post_set_read(post_id):
 
 
 @bp.route('/post_reply/<int:post_reply_id>/choose_answer', methods=['POST'])
+@login_required
 def post_reply_choose_answer(post_reply_id):
     post_reply = PostReply.query.get(post_reply_id)
     if current_user.is_authenticated and (current_user.is_admin_or_staff() or post_reply.user_id == current_user.id or post_reply.community.is_moderator()):
@@ -2478,6 +2480,7 @@ def post_reply_choose_answer(post_reply_id):
 
 
 @bp.route('/post_reply/<int:post_reply_id>/unchoose_answer', methods=['POST'])
+@login_required
 def post_reply_unchoose_answer(post_reply_id):
     post_reply = PostReply.query.get(post_reply_id)
     if current_user.is_authenticated and (current_user.is_admin_or_staff() or post_reply.user_id == current_user.id or post_reply.community.is_moderator()):
@@ -2498,3 +2501,16 @@ def post_share_mastodon(post_id):
 
     form.domain.data = request.cookies.get('mastodon_share', 'mastodon.social')
     return render_template('generic_form.html', form=form, title=_('Share on Mastodon'))
+
+
+@bp.route('/post_image/<int:fid>/set_dimensions', methods=['POST'])
+@login_required
+def post_image_set_dimensions(fid):
+    fid = File.query.get(fid)
+    if fid:
+        if not fid.width:
+            fid.width = int(request.form.get('width'))
+        if not fid.height:
+            fid.height = int(request.form.get('height'))
+        db.session.commit()
+    return ''

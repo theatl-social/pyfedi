@@ -17,7 +17,7 @@ from app.activitypub.util import find_actor_or_create, find_language_or_create, 
 from app.constants import NOTIF_UNBAN, SRC_WEB
 from app.models import Notification, SendQueue, CommunityBan, CommunityMember, User, Community, Post, PostReply, \
     DefederationSubscription, Instance, ActivityPubLog, InstanceRole, utcnow, InstanceChooser, \
-    InstanceBan, Emoji, RevokedToken, BotChallenge
+    InstanceBan, Emoji, RevokedToken
 from app.shared.post import delete_post, delete_rss_feed_post
 from app.utils import get_task_session, download_defeds, instance_banned, get_request_instance, get_request, \
     shorten_string, patch_db_session, archive_post, get_setting, set_setting, communities_banned_from_all_users, \
@@ -230,10 +230,10 @@ def update_hashtag_counts():
     session = get_task_session()
     try:
         session.execute(text('''
-            UPDATE tag
+            UPDATE tag 
             SET post_count = (
                 SELECT COUNT(post_tag.post_id)
-                FROM post_tag
+                FROM post_tag 
                 WHERE post_tag.tag_id = tag.id
             )
         '''))
@@ -258,8 +258,8 @@ def delete_old_soft_deleted_content():
                 # Delete old posts only when no replies, mod-deleted or forced by community retention policy (deleted_by = 1)
                 post_ids = list(
                     session.execute(
-                        text("""SELECT id FROM post p
-                                WHERE p.deleted = true AND p.posted_at < :cutoff AND (p.deleted_by <> p.user_id OR p.deleted_by = 1 OR p.reply_count = 0)
+                        text("""SELECT id FROM post p 
+                                WHERE p.deleted = true AND p.posted_at < :cutoff AND (p.deleted_by <> p.user_id OR p.deleted_by = 1 OR p.reply_count = 0) 
                                   AND NOT EXISTS (
                                       SELECT 1
                                       FROM post_bookmark pb
@@ -701,7 +701,6 @@ def monitor_healthy_instances():
                                     session.add(new_emoji)
                                 session.commit()
 
-
                     cache.delete_memoized(get_emoji_replacements)
                 except Exception:
                     session.rollback()
@@ -944,19 +943,19 @@ def archive_old_posts():
         try:
             cutoff = utcnow() - timedelta(days=current_app.config['ARCHIVE_POSTS'] * 28)
             sql = '''
-                SELECT p.id
+                SELECT p.id 
                 FROM "post" p
                 JOIN "community" c ON c.id = p.community_id
-                WHERE p.archived IS NULL
+                WHERE p.archived IS NULL 
                   AND p.created_at < :cutoff
                   AND p.sticky = false
                   AND c.can_be_archived = true
                   AND c.private = false
                   AND p.id NOT IN (
-                      SELECT p2.id
-                      FROM "post" p2
-                      WHERE p2.community_id = p.community_id
-                      ORDER BY p2.created_at DESC
+                      SELECT p2.id 
+                      FROM "post" p2 
+                      WHERE p2.community_id = p.community_id 
+                      ORDER BY p2.created_at DESC 
                       LIMIT 100
                   )
             '''
@@ -999,7 +998,7 @@ def archive_old_users():
                     FROM "user" u
                     WHERE u.avatar_id IS NOT NULL AND u.cover_id IS NOT NULL AND u.ap_id IS NOT NULL
                       AND u.last_seen < :cutoff
-
+                      
                 '''
             user_ids = session.execute(text(sql), {'cutoff': cutoff}).scalars()
             for user_id in user_ids:
@@ -1046,14 +1045,14 @@ def refresh_instance_chooser():
             if get_setting('crawl_known_instances', False) and main_list == current_app.config['SERVER_NAME']:
                 build_instance_list.delay()
             return
-
+            
         response_data = response.json()
         if not response_data:
             current_app.logger.error(f"Invalid response from {main_list} API")
             return
-
+            
         observer_domains = set()
-
+        
         # Shuffle the nodes list so instances are processed in random order each time
         random.shuffle(response_data)
         
@@ -1061,7 +1060,7 @@ def refresh_instance_chooser():
         for node in response_data:
             domain = node['domain']
             observer_domains.add(domain)
-
+            
             try:
                 # Request instance_chooser API endpoint
                 try:
@@ -1073,7 +1072,7 @@ def refresh_instance_chooser():
                     if existing:
                         session.delete(existing)
                     continue
-
+                
                 if chooser_response.status_code == 200:
                     chooser_data = chooser_response.json()
 
@@ -1085,23 +1084,23 @@ def refresh_instance_chooser():
                     if not instance_chooser:
                         instance_chooser = InstanceChooser(domain=domain)
                         session.add(instance_chooser)
-
+                    
                     # Map API response to InstanceChooser fields
                     if 'language' in chooser_data and 'id' in chooser_data['language']:
                         instance_chooser.language_id = find_language_or_create(chooser_data['language']['code'], chooser_data['language']['name']).id
-
+                    
                     instance_chooser.nsfw = chooser_data.get('nsfw', False)
                     instance_chooser.newbie_friendly = chooser_data.get('newbie_friendly', True)
-
+                    
                     # Store the full response in the data field
                     instance_chooser.data = chooser_data
-
+                    
                 else:
                     # 404 or other error - remove existing record if it exists
                     existing = session.query(InstanceChooser).filter_by(domain=domain).first()
                     if existing:
                         session.delete(existing)
-
+                        
             except Exception as e:
                 current_app.logger.warning(f"Error processing domain {domain}: {str(e)}")
                 # Remove existing record if API call failed
@@ -1115,9 +1114,9 @@ def refresh_instance_chooser():
         for record in existing_records:
             if record.domain not in observer_domains:
                 session.delete(record)
-
+        
         session.commit()
-
+        
     except Exception:
         session.rollback()
         raise
@@ -1263,7 +1262,7 @@ def delete_from_s3(s3_files_to_delete):
 
 @celery.task
 def clean_up_tmp():
-    DELETABLE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".mp3", ".mp4"}
+    DELETABLE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".mp3", ".mp4", ".avif", ".jxl"}
     ONE_DAY = 24 * 60 * 60
 
     now = time.time()
@@ -1283,3 +1282,4 @@ def clean_up_tmp():
                         os.remove(file_path)
                     except Exception:
                         pass
+

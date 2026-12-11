@@ -40,66 +40,19 @@ from app.feed.util import (
     feed_communities_for_edit,
 )
 from app.inoculation import inoculation
-from app.models import (
-    Feed,
-    FeedMember,
-    FeedItem,
-    Community,
-    NotificationSubscription,
-    CommunityMember,
-    User,
-    FeedJoinRequest,
-    Instance,
-    Topic,
-    CommunityJoinRequest,
-)
-from app.shared.feed import (
-    join_feed,
-    _feed_add_community,
-    announce_feed_delete_to_subscribers,
-    edit_feed,
-    form_communities_to_ids,
-    make_feed,
-    delete_feed,
-)
-from app.utils import (
-    show_ban_message,
-    piefed_markdown_to_lemmy_markdown,
-    markdown_to_html,
-    render_template,
-    user_filters_posts,
-    joined_communities,
-    menu_instance_feeds,
-    validation_required,
-    feed_membership,
-    gibberish,
-    get_task_session,
-    instance_banned,
-    menu_subscribed_feeds,
-    referrer,
-    community_membership,
-    paginate_post_ids,
-    get_deduped_post_ids,
-    get_request,
-    post_ids_to_models,
-    recently_upvoted_posts,
-    recently_downvoted_posts,
-    joined_or_modding_communities,
-    login_required_if_private_instance,
-    communities_banned_from,
-    reported_posts,
-    user_notes,
-    login_required,
-    moderating_communities_ids,
-    approval_required,
-    blocked_or_banned_instances,
-    blocked_communities,
-    block_honey_pot,
-    user_pronouns,
-    mimetype_from_url,
-    community_membership_private,
-    calculate_rss_cache_timeout,
-)
+from app.models import Feed, FeedMember, FeedItem, Community, NotificationSubscription, \
+    CommunityMember, User, FeedJoinRequest, Instance, Topic, CommunityJoinRequest
+from app.shared.feed import join_feed, _feed_add_community, announce_feed_delete_to_subscribers, edit_feed, \
+    form_communities_to_ids, make_feed, delete_feed
+from app.utils import site_last_active
+from app.utils import show_ban_message, piefed_markdown_to_lemmy_markdown, markdown_to_html, render_template, \
+    user_filters_posts, joined_communities, menu_instance_feeds, validation_required, feed_membership, \
+    gibberish, get_task_session, instance_banned, menu_subscribed_feeds, referrer, community_membership, \
+    paginate_post_ids, get_deduped_post_ids, get_request, post_ids_to_models, recently_upvoted_posts, \
+    recently_downvoted_posts, joined_or_modding_communities, login_required_if_private_instance, \
+    communities_banned_from, reported_posts, user_notes, login_required, moderating_communities_ids, approval_required, \
+    blocked_or_banned_instances, blocked_communities, block_honey_pot, user_pronouns, \
+    community_membership_private, calculate_rss_cache_timeout, mimetype_from_url
 
 
 @bp.route("/feed/new", methods=["GET", "POST"])
@@ -473,7 +426,7 @@ def feed_notification(feed_id: int):
         db.session.add(new_notification)
         db.session.commit()
 
-    return render_template("feed/_notification_toggle.html", feed=feed)
+    return render_template('feed/_notification_toggle.html', feed=feed)
 
 
 # @bp.route('/f/<actor>', methods=['GET']) - defined in activitypub/routes.py, which calls this function for user requests. A bit weird.
@@ -991,7 +944,7 @@ def show_feed_rss(feed_path):
 
         response = make_response(rss_feed.create_feed(posts, server_url))
         response.headers.set('Content-Type', 'application/rss+xml')
-        response.headers.add_header('ETag', f"{feed.id}_{hash(g.site.last_active)}")
+        response.headers.add_header('ETag', f"{feed.id}_{site_last_active()}")
         response.headers.add_header('Cache-Control', f'public, max-age={calculate_rss_cache_timeout(posts)}')
         return response
     else:

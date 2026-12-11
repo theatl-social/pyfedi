@@ -24,17 +24,16 @@ function runSetups(setups) {
 document.addEventListener("DOMContentLoaded", function () {
     let low_bandwidth = document.body.classList.contains('low_bandwidth');
 
-    // Critical setup functions that must run immediately
-    const criticalSetups = [
+    // Every setup function, run in order. Order matters in two places: the lightbox needs
+    // the teasers to exist, and setupDynamicContentObserver goes last so the observer isn't
+    // watching while the setups above it are still writing to the DOM - otherwise their
+    // writes trigger it and the whole lot runs a second time.
+    const setups = [
         setupMobileNav,
         setupLightDark,
+        setupLazyLoading,
         setupConfirmFirst,
         setupSendPost,
-        setupDynamicContentObserver
-    ];
-
-    // High priority setup functions
-    const highPrioritySetups = [
         setupVotingLongPress,
         setupVotingDialogHandlers,
         setupKeyboardShortcuts,
@@ -48,8 +47,6 @@ document.addEventListener("DOMContentLoaded", function () {
         // lightboxes are too heavy for low bandwidth mode
         ...(low_bandwidth ? [] : [setupLightboxTeaser, setupLightboxPostBody, setupLightboxListener]),
 
-    // Lower priority setup functions that can be deferred
-    const deferredSetups = [
         setupTopicChooser,
         setupTimeTracking,
         setupConversationChooser,
@@ -91,43 +88,13 @@ document.addEventListener("DOMContentLoaded", function () {
         setupMarkdownKeyboardShortcuts,
         setupQuotingHighlightedText,
         setupJoinListener,
+        setupGetDimensions,
 
         // must be last - see comment above
         setupDynamicContentObserver
     ];
 
-    // Run critical setups immediately
-    criticalSetups.forEach(setup => setup());
-
-    // Run high priority setups in next frame
-    requestAnimationFrame(() => {
-        highPrioritySetups.forEach(setup => setup());
-
-        // Setup lightbox if not low bandwidth
-        if (!low_bandwidth) {
-            requestAnimationFrame(() => {
-                setupLightboxTeaser();
-                setupLightboxPostBody();
-            });
-        }
-    });
-
-    // Defer remaining setups to avoid blocking
-    let setupIndex = 0;
-    function runDeferredSetups() {
-        const batchSize = 3; // Process 3 setups per frame
-        const endIndex = Math.min(setupIndex + batchSize, deferredSetups.length);
-
-        for (let i = setupIndex; i < endIndex; i++) {
-            deferredSetups[i]();
-        }
-
-        setupIndex = endIndex;
-        if (setupIndex < deferredSetups.length) {
-            requestAnimationFrame(runDeferredSetups);
-        }
-    }
-    requestAnimationFrame(runDeferredSetups);
+    runSetups(setups);
 
     if(navigator.getBattery) {
         navigator.getBattery().then(function(battery) {
@@ -553,13 +520,7 @@ function setupLightDark() {
 
     var preferredTheme = getStoredTheme();
     if (!preferredTheme || (preferredTheme !== 'light' && preferredTheme !== 'dark')) {
-        const isLinux = navigator.platform.toLowerCase().includes('linux') && !navigator.platform.toLowerCase().includes('android');
-        if(isLinux) {
-            preferredTheme = 'dark';
-        }
-        else {
-            preferredTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-        }
+        preferredTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     //setTheme(preferredTheme);
     icon.classList.remove('fe-eye');
@@ -718,28 +679,28 @@ function setupSendPost() {
                 if (event.action_cancelled) {
                     return;
                 }
-
+                
                 event.preventDefault();
-
+                
                 const url = element.getAttribute('data-url');
                 if (!url) return;
-
+                
                 // Get CSRF token from meta tag
                 const csrfToken = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
-
+                
                 // Create a form and submit it to preserve flash messages
                 const form = document.createElement('form');
                 form.method = 'POST';
                 form.action = url;
                 form.style.display = 'none';
-
+                
                 // Add CSRF token as hidden input
                 const tokenInput = document.createElement('input');
                 tokenInput.type = 'hidden';
                 tokenInput.name = 'csrf_token';
                 tokenInput.value = csrfToken;
                 form.appendChild(tokenInput);
-
+                
                 document.body.appendChild(form);
                 form.submit();
             });
@@ -911,7 +872,7 @@ function setupHideButtons() {
                 const unhide = parentElement.parentElement.querySelectorAll('.unhide');
                 unhide[0].style.display = 'inline-block';
             });
-
+            
             hideEl.dataset.hideButtonSetup = 'true';
         }
     });
@@ -928,7 +889,7 @@ function setupHideButtons() {
                     hidable.style.display = '';
                 });
             });
-
+            
             showEl.dataset.unhideButtonSetup = 'true';
         }
     });
@@ -1630,18 +1591,18 @@ function setupFederationModeToggle() {
     const federationModeRadios = document.querySelectorAll('input[name="federation_mode"]');
     const allowlistField = document.getElementById('allowlist');
     const blocklistField = document.getElementById('blocklist');
-
+    
     if (federationModeRadios.length === 0 || !allowlistField || !blocklistField) {
         return; // Exit if we're not on the federation page
     }
-
+    
     // Get the form groups containing the textarea fields
     const allowlistGroup = allowlistField.closest('.form-group');
     const blocklistGroup = blocklistField.closest('.form-group');
-
+    
     function toggleFields() {
         const selectedMode = document.querySelector('input[name="federation_mode"]:checked').value;
-
+        
         if (selectedMode === 'allowlist') {
             allowlistGroup.style.display = '';
             blocklistGroup.style.display = 'none';
@@ -1650,10 +1611,10 @@ function setupFederationModeToggle() {
             blocklistGroup.style.display = '';
         }
     }
-
+    
     // Set initial state
     toggleFields();
-
+    
     // Add event listeners to radio buttons
     federationModeRadios.forEach(radio => {
         radio.addEventListener('change', toggleFields);
@@ -1815,21 +1776,65 @@ function setupVideoSpoilers() {
     });
 }
 
+// Load images only when they approach the viewport.
+// Native loading="lazy" uses a browser-chosen distance that can cover the whole
+// feed, so these images use data-src plus this observer with a small rootMargin to make images that load extra lazily
+function setupLazyLoading() {
+    const loadImg = (img) => {
+        if (img.dataset.src) {
+            img.src = img.dataset.src;
+            img.removeAttribute('data-src');
+        }
+    };
+
+    const observe = (root) => {
+        root.querySelectorAll('img.lazy-load[data-src]').forEach((img) => {
+            if (!img.dataset.lazyObserved) {
+                img.dataset.lazyObserved = 'true';
+                lazyAvatarObserver.observe(img);
+            }
+        });
+    };
+
+    if (!('IntersectionObserver' in window)) {
+        document.querySelectorAll('img.lazy-load[data-src]').forEach(loadImg);
+        return;
+    }
+
+    // Desktops get a wider prefetch margin: they usually have a large viewport and a fast connection, so loading images a bit earlier is fine.
+    const isDesktop = window.matchMedia('(min-width: 1024px) and (pointer: fine)').matches;
+    const rootMargin = isDesktop ? '800px 0px' : '400px 0px';
+
+    const lazyAvatarObserver = new IntersectionObserver((entries, obs) => {
+        for (const entry of entries) {
+            if (entry.isIntersecting) {
+                loadImg(entry.target);
+                obs.unobserve(entry.target);
+            }
+        }
+    }, { rootMargin: rootMargin });
+
+    observe(document);
+    // htmx swaps in new teasers/comments; observe any lazy images inside them
+    document.addEventListener('htmx:afterSwap', (e) => observe(e.detail.elt || document));
+    document.addEventListener('htmx:oobAfterSwap', (e) => observe(e.detail.elt || document));
+}
+
 // Setup MutationObserver to detect dynamically loaded content (e.g., from htmx)
 function setupDynamicContentObserver() {
     let setupTimeout = null;
     const SETUP_DELAY = 100; // Debounce delay in ms
-
+    
     const observer = new MutationObserver(function(mutations) {
         let shouldResetup = false;
-
+        
         // Use a more efficient check - only look for specific class patterns
         const targetClasses = [
             'send_post', 'confirm_first', 'showElement', 'show-more',
             'user_preview', 'hide_button', 'unhide', 'comment', 'autoresize',
             'showPopupCommunitySidebar', 'score', 'downarea'
         ];
-
+        
         for (const mutation of mutations) {
             if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
                 for (const node of mutation.addedNodes) {
@@ -1842,9 +1847,15 @@ function setupDynamicContentObserver() {
                             }
                         }
 
+                        // Code blocks may be added without any of the classes listed above
+                        if (!shouldResetup && (node.matches('pre, code') || node.querySelector('pre, code'))) {
+                            shouldResetup = true;
+                            break;
+                        }
+                        
                         // Only do expensive querySelector if basic check didn't match
                         if (!shouldResetup && node.querySelector) {
-                            const hasTargetElements = targetClasses.some(cls =>
+                            const hasTargetElements = targetClasses.some(cls => 
                                 node.querySelector('.' + cls) !== null
                             );
                             if (hasTargetElements) {
@@ -1857,7 +1868,7 @@ function setupDynamicContentObserver() {
                 if (shouldResetup) break;
             }
         }
-
+        
         // Debounce the setup to avoid excessive calls
         if (shouldResetup) {
             if (setupTimeout) {
@@ -1869,7 +1880,7 @@ function setupDynamicContentObserver() {
             }, SETUP_DELAY);
         }
     });
-
+    
     // Start observing
     observer.observe(document.body, {
         childList: true,
@@ -1921,7 +1932,8 @@ function setupDynamicContent() {
         setupShareIcons,
         setupPopupTooltips,
         setupHandleUrlPaste,
-        setupMarkdownKeyboardShortcuts
+        setupMarkdownKeyboardShortcuts,
+        setupGetDimensions
     ]);
 
 
@@ -1959,6 +1971,7 @@ function setupLightboxListener() {
         // If it is an auto-reload, re-initialize the lightbox
         if (event.target.id === "auto-reload") {
             setupLightboxTeaser();
+            setupLightboxPostGallery();
         }
     });
 }
@@ -1998,7 +2011,7 @@ function setupCommunityFilter() {
         if (event.target.classList && event.target.classList.contains('communities_menu')) {
             hookupCommunityFilter();
         }
-
+        
         // Also check if the swapped content is inside the communities menu
         const communitiesMenu = event.target.closest('.communities_menu');
         if (communitiesMenu) {
@@ -2022,39 +2035,39 @@ function hookupCommunityFilter() {
     if (!filterInput) {
         return; // Only run if filter element exists in current theme
     }
-
+    
     const communityItems = document.querySelectorAll('.community-item');
     const communitySections = document.querySelectorAll('.community-section');
 
     function prevSection(communityItem) {
         let current = communityItem.previousElementSibling;
-
+        
         while (current) {
             if (current.classList.contains('community-section')) {
                 return current;
             }
             current = current.previousElementSibling;
         }
-
+        
         return null; // No section found
     }
 
     function filterCommunities() {
         const filterText = filterInput.value.toLowerCase().trim();
-
+        
         let visibleInSection = {};
-
+        
         // Show/hide clear button
         if (clearButton) {
             //clearButton.style.display = filterText ? 'block' : 'none';
         }
-
+        
         communityItems.forEach((item, index) => {
             const communityName = item.getAttribute('data-community-name') || '';
             const isVisible = !filterText || communityName.includes(filterText);
-
+            
             item.style.display = isVisible ? 'list-item' : 'none';
-
+            
             // Track which sections have visible items
             if (isVisible) {
                 const parentSection = prevSection(item);
@@ -2066,26 +2079,26 @@ function hookupCommunityFilter() {
                 }
             }
         });
-
+        
         // Show/hide section headers based on whether they have visible items
         communitySections.forEach((section, index) => {
             let shouldShow = false;
-
+            
             const sectionType = section.getAttribute('data-community-section');
             if (sectionType) {
                 shouldShow = visibleInSection[sectionType];
             }
-
+            
             section.style.display = shouldShow ? 'list-item' : 'none';
         });
     }
-
+    
     function clearFilter() {
         filterInput.value = '';
         filterCommunities();
         filterInput.focus();
     }
-
+    
     // Event listeners
     filterInput.addEventListener('input', filterCommunities);
     filterInput.addEventListener('keydown', function(e) {
@@ -2093,7 +2106,7 @@ function hookupCommunityFilter() {
             clearFilter();
         }
     });
-
+    
     if (clearButton) {
         clearButton.addEventListener('click', clearFilter);
     }
@@ -2110,7 +2123,7 @@ function hookupCommunityFilter() {
             }
         });
     });
-
+    
     // Observe the communities menu for changes (HTMX loading)
     const communitiesMenu = document.querySelector('.communities_menu');
     if (communitiesMenu) {
@@ -2161,7 +2174,7 @@ function addLanguageCheck(languageSelect, warningDiv, recipientLanguage) {
     }
 
     console.log(languageSelect, warningDiv, recipientLanguage);
-
+    
 
     if (languageSelect && warningDiv) {
         // Initial check
@@ -2223,7 +2236,7 @@ function setupVotingLongPress() {
                     const touch = event.touches[0];
                     const deltaX = Math.abs(touch.clientX - touchStartX);
                     const deltaY = Math.abs(touch.clientY - touchStartY);
-
+                    
                     // If the user has moved more than 10 pixels in any direction, consider it scrolling
                     if (deltaX > 10 || deltaY > 10) {
                         hasMoved = true;
@@ -2247,7 +2260,7 @@ function setupVotingLongPress() {
                     event.stopPropagation();
                 }
             });
-
+            
             element.dataset.votingLongPressSetup = 'true';
         }
     });
@@ -2849,4 +2862,59 @@ function setupAutoReload() {
             setTimeout(setupVotableElements, 2000); // so people can vote with A and Z keys
         }
     }, 60000);  // once per minute
+}
+
+function setupPopupTooltips() {
+    // Find all warning elements with a title, add the necessary bootstrap attributes
+    document.querySelectorAll('span.fe-warning[title], span.score[title]').forEach(el => {
+      if (!el.hasAttribute('data-bs-toggle') && !el.dataset.tooltipSetup) {     // don't mess with dropdowns that use data-bs-toggle
+        el.setAttribute('data-bs-toggle', 'tooltip');
+        el.setAttribute('data-bs-placement', 'top');
+        el.dataset.tooltipSetup = 'true';
+      }
+    });
+
+    // Initialize tooltips only for elements that haven't been initialized yet
+    const tooltipTriggerList = document.querySelectorAll('[data-bs-toggle="tooltip"]:not([data-tooltip-initialized])');
+    [...tooltipTriggerList].map(el => {
+      new bootstrap.Tooltip(el, {
+          delay: { show: 750, hide: 200 }
+      });
+      el.dataset.tooltipInitialized = 'true';
+    });
+}
+
+function setupGetDimensions() {
+    document.querySelectorAll('img.needs_dimensions, video.needs_dimensions').forEach(el => {
+       if(el.hasAttribute('data-fid') && !el.dataset.dimensionsSetup) {
+           const isVideo = el.tagName === 'VIDEO';
+           const postDimensions = () => {
+               const width = isVideo ? el.videoWidth : el.naturalWidth;
+               const height = isVideo ? el.videoHeight : el.naturalHeight;
+               const csrfToken = JSON.parse(document.body.getAttribute("hx-headers"))["x-csrftoken"];
+               fetch(`/post_image/${el.dataset.fid}/set_dimensions`, {
+                   method: 'POST',
+                   headers: {
+                       'Content-Type': 'application/x-www-form-urlencoded',
+                       'x-csrftoken': csrfToken
+                   },
+                   body: new URLSearchParams({ width: width, height: height })
+               });
+           };
+           if (isVideo) {
+               // video dimensions are available once metadata is loaded (preload="metadata" triggers this)
+               if (el.readyState >= 1 && el.videoWidth) {  // HAVE_METADATA - metadata already loaded
+                   postDimensions();
+               } else {
+                   el.addEventListener('loadedmetadata', postDimensions);
+               }
+           } else if (el.complete && el.naturalWidth) {
+               // image already loaded (e.g. from cache) - the load event won't fire again
+               postDimensions();
+           } else {
+               el.addEventListener('load', postDimensions);
+           }
+           el.dataset.dimensionsSetup = 'true';
+       }
+    });
 }

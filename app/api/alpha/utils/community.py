@@ -230,6 +230,7 @@ def post_community_leave_all(auth):
     # filter down to just the joined communities
     communities = all_communities.filter(Community.id.in_(joined_ids))
 
+    user_id = None
     for community in communities.all():
         subscription = community_membership(user, community)
         if subscription is not False and subscription < SUBSCRIPTION_MODERATOR:
@@ -265,35 +266,25 @@ def post_community_block(auth, data):
 
 
 def post_community(auth, data):
-    name = data["name"]
-    title = data["title"]
-    description = data["description"] if "description" in data else ""
-    rules = data["rules"] if "rules" in data else ""
-    icon_url = data["icon_url"] if "icon_url" in data else None
-    banner_url = data["banner_url"] if "banner_url" in data else None
-    nsfw = data["nsfw"] if "nsfw" in data else False
-    restricted_to_mods = (
-        data["restricted_to_mods"] if "restricted_to_mods" in data else False
-    )
-    local_only = data["local_only"] if "local_only" in data else False
-    discussion_languages = (
-        data["discussion_languages"] if "discussion_languages" in data else [2]
-    )  # FIXME: use site language
-    question_answer = data["question_answer"] if "question_answer" in data else False
+    name = data['name']
+    title = data['title']
+    description = data['description'] if 'description' in data else ''
+    rules = data['rules'] if 'rules' in data else ''
+    icon_url = data['icon_url'] if 'icon_url' in data else None
+    banner_url = data['banner_url'] if 'banner_url' in data else None
+    nsfw = data['nsfw'] if 'nsfw' in data else False
+    restricted_to_mods = data['restricted_to_mods'] if 'restricted_to_mods' in data else False
+    local_only = data['local_only'] if 'local_only' in data else False
+    discussion_languages = data['discussion_languages'] if 'discussion_languages' in data else [2]  # FIXME: use site language
+    question_answer = data['question_answer'] if 'question_answer' in data else False
+    ai_generated = data['ai_generated'] if 'ai_generated' in data else False
+    downvote_accept_mode = data['downvote_accept_mode'] if 'downvote_accept_mode' in data else 0
 
-    input = {
-        "name": name,
-        "title": title,
-        "description": description,
-        "rules": rules,
-        "icon_url": icon_url,
-        "banner_url": banner_url,
-        "nsfw": nsfw,
-        "restricted_to_mods": restricted_to_mods,
-        "local_only": local_only,
-        "discussion_languages": discussion_languages,
-        "question_answer": question_answer,
-    }
+    input = {'name': name, 'title': title, 'description': description, 'rules': rules,
+             'icon_url': icon_url, 'banner_url': banner_url,
+             'nsfw': nsfw, 'restricted_to_mods': restricted_to_mods, 'local_only': local_only,
+             'discussion_languages': discussion_languages, 'question_answer': question_answer,
+             'ai_generated': ai_generated, 'downvote_accept_mode': downvote_accept_mode}
 
     user_id, community_id = make_community(input, SRC_API, auth)
     community_json = community_view(community=community_id, variant=4, user_id=user_id)
@@ -321,38 +312,24 @@ def put_community(auth, data):
         banner_url = community.image.medium_url()
     else:
         banner_url = None
-    nsfw = data["nsfw"] if "nsfw" in data else community.nsfw
-    question_answer = (
-        data["question_answer"]
-        if "question_answer" in data
-        else community.question_answer
-    )
-    restricted_to_mods = (
-        data["restricted_to_mods"]
-        if "restricted_to_mods" in data
-        else community.restricted_to_mods
-    )
-    local_only = data["local_only"] if "local_only" in data else community.local_only
-    if "discussion_languages" in data:
-        discussion_languages = data["discussion_languages"]
+    nsfw = data['nsfw'] if 'nsfw' in data else community.nsfw
+    question_answer = data['question_answer'] if 'question_answer' in data else community.question_answer
+    restricted_to_mods = data['restricted_to_mods'] if 'restricted_to_mods' in data else community.restricted_to_mods
+    local_only = data['local_only'] if 'local_only' in data else community.local_only
+    ai_generated = data['ai_generated'] if 'ai_generated' in data else community.ai_generated
+    downvote_accept_mode = data['downvote_accept_mode'] if 'downvote_accept_mode' in data else community.downvote_accept_mode
+    if 'discussion_languages' in data:
+        discussion_languages = data['discussion_languages']
     else:
         discussion_languages = []
         for cm in community.languages:
             discussion_languages.append(cm.id)
 
-    input = {
-        "community_id": community_id,
-        "title": title,
-        "description": description,
-        "rules": rules,
-        "icon_url": icon_url,
-        "banner_url": banner_url,
-        "nsfw": nsfw,
-        "restricted_to_mods": restricted_to_mods,
-        "local_only": local_only,
-        "discussion_languages": discussion_languages,
-        "question_answer": question_answer,
-    }
+    input = {'community_id': community_id, 'title': title, 'description': description, 'rules': rules,
+             'icon_url': icon_url, 'banner_url': banner_url,
+             'nsfw': nsfw, 'restricted_to_mods': restricted_to_mods, 'local_only': local_only,
+             'discussion_languages': discussion_languages, 'question_answer': question_answer,
+             'ai_generated': ai_generated, 'downvote_accept_mode': downvote_accept_mode}
 
     user_id = edit_community(input, community, SRC_API, auth)
     community_json = community_view(community=community, variant=4, user_id=user_id)
@@ -496,14 +473,8 @@ def put_community_moderate_unban(auth, data):
     db.session.commit()
 
     # federate the unban
-    task_selector(
-        "unban_from_community",
-        user_id=user_id,
-        mod_id=user.id,
-        community_id=community.id,
-        expiry=res["expired_at"],
-        reason=res["reason"],
-    )
+    task_selector('unban_from_community', user_id=user_id, mod_id=user.id, community_id=community.id,
+                  expiry=utcnow(), reason=res['reason'])
 
     # notify the unbanned user if they are local to this instance
     if blocked.is_local():

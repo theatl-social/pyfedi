@@ -13,8 +13,10 @@ from app.activitypub.signature import default_context, send_post_request
 from app.community.routes import do_subscribe
 from app.community.util import search_for_community
 from app.constants import POST_TYPE_IMAGE
-from app.models import User, Community, Instance, CommunityMember, Post, Topic
-from app.utils import gibberish, topic_tree, get_request, store_files_in_s3, ensure_directory_exists, guess_mime_type, get_task_session, patch_db_session
+from app.email import send_email
+from app.models import User, Community, Instance, CommunityMember, Post, Topic, Site
+from app.utils import gibberish, topic_tree, get_request, store_files_in_s3, ensure_directory_exists, guess_mime_type, \
+    get_task_session, patch_db_session, sql_file
 
 
 def unsubscribe_from_everything_then_delete(user_id):
@@ -92,7 +94,6 @@ def send_newsletter(form):
                                    User.banned.is_(False), User.deleted.is_(False)).\
         order_by(desc(User.id)).limit(40000)
 
-    from app.email import send_email
 
     if recipients.count() == 0:
         flash(_('No recipients'), 'error')
@@ -425,3 +426,24 @@ def process_topic_communities(topic_data, topic_id):
             raise
         finally:
             session.close()
+
+
+def get_mass_ban_ids(to_ban):
+    if not to_ban:
+        return ''
+    to_ban = to_ban.strip()
+
+    results = []
+    results.append(to_ban.split('\n'))
+    results.append(to_ban.split(','))
+    results.append(to_ban.split(' '))
+
+    results = [[item.strip() for item in lst if item and item.strip()] for lst in results]  # remove empty elements from all lists
+
+    return max(results, key=len)    # return longest list
+
+
+def get_auto_ban_instance_ids(domains):
+    domains = get_mass_ban_ids(domains)     # this function is not really intended for this but what the hell
+    return [instance.id for instance in Instance.query.filter(Instance.domain.in_(domains))]
+

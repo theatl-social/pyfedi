@@ -341,7 +341,8 @@ def test_federated_gallery_create_update_preserves_images_order_and_alt(test_app
     monkeypatch.setattr("app.utils.blocked_phrases", lambda: [])
     monkeypatch.setattr("app.utils.get_setting", lambda key, default=None: False)
     monkeypatch.setattr("app.activitypub.util.get_setting", lambda key, default=None: False)
-    monkeypatch.setattr("app.redis_client", SimpleNamespace(lock=lambda *args, **kwargs: nullcontext()))
+    monkeypatch.setattr("app.redis_client", SimpleNamespace(lock=lambda *args, **kwargs: nullcontext(),
+                                                         set=lambda *args, **kwargs: None))
     # Exercise real gallery persistence without dispatching notification work
     # to a broker, which the core CI job deliberately does not provide.
     notified = []

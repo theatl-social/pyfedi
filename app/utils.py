@@ -74,50 +74,11 @@ from py_svg_hush import filter_svg
 from captcha.audio import AudioCaptcha
 from captcha.image import ImageCaptcha
 
-from app.models import (
-    CronJobLog,
-    Settings,
-    Domain,
-    Instance,
-    BannedInstances,
-    User,
-    Community,
-    DomainBlock,
-    IpBan,
-    Site,
-    Post,
-    utcnow,
-    Filter,
-    CommunityMember,
-    InstanceBlock,
-    CommunityBan,
-    Topic,
-    UserBlock,
-    Language,
-    File,
-    ModLog,
-    CommunityBlock,
-    Feed,
-    FeedMember,
-    CommunityFlair,
-    CommunityJoinRequest,
-    Notification,
-    UserNote,
-    PostReply,
-    PostReplyBookmark,
-    AllowedInstances,
-    InstanceBan,
-    Tag,
-    Emoji,
-    UserExtraField,
-    ArchivedPostReply,
-    RevokedToken,
-    CommunityFavorite,
-    UserFollower,
-    CommunityFlairBlock,
-    Role,
-    RolePermission,
-)
+from app.models import CronJobLog, Settings, Domain, Instance, BannedInstances, User, Community, DomainBlock, IpBan, \
+    Site, Post, utcnow, Filter, CommunityMember, InstanceBlock, CommunityBan, Topic, UserBlock, Language, \
+    File, ModLog, CommunityBlock, Feed, FeedMember, CommunityFlair, CommunityJoinRequest, Notification, UserNote, \
+    PostReply, PostReplyBookmark, AllowedInstances, InstanceBan, Tag, Emoji, UserExtraField, ArchivedPostReply, \
+    RevokedToken, CommunityFavorite, UserFollower, CommunityFlairBlock, Role, RolePermission, Blocklist
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +116,23 @@ def render_template(
     )
 
     return resp
+
+
+def mark_site_active():
+    # Record that new content has arrived, so ETags based on site_last_active() change.
+    from app import redis_client
+    redis_client.set('site_last_active', str(int(time.time() * 1000)))
+
+
+def site_last_active() -> str:
+    # timestamp of when the most recent post or comment arrived, for use in ETags.
+    from app import redis_client
+    value = redis_client.get('site_last_active')
+    if value is None:
+        value = str(int(time.time() * 1000))
+        if not redis_client.set('site_last_active', value, nx=True):
+            value = redis_client.get('site_last_active') or value
+    return value
 
 
 def request_etag_matches(etag):
@@ -375,6 +353,8 @@ def make_cache_key(sort=None, post_id=None, view_filter=None):
 
 
 def is_image_url(url):
+    if url is None or url == '':
+        return False
     common_image_extensions = ['.jpg', '.jpeg', '.jxl', '.png', '.gif', '.bmp', '.tiff', '.webp', '.avif', '.svg+xml',
                                '.svg+xml; charset=utf-8']
     mime_type = mime_type_using_head(url)
@@ -399,7 +379,9 @@ def is_local_image_url(url):
 
 
 def is_video_url(url: str) -> bool:
-    common_video_extensions = [".mp4", ".webm"]
+    if url is None or url == '':
+        return False
+    common_video_extensions = ['.mp4', '.webm']
     parsed_url = urlparse(url)
     path = parsed_url.path.lower()
     return any(path.endswith(extension) for extension in common_video_extensions)
@@ -457,48 +439,11 @@ def mime_type_using_head(url):
         return ""
 
 
-allowed_tags = [
-    "p",
-    "strong",
-    "a",
-    "ul",
-    "ol",
-    "li",
-    "em",
-    "blockquote",
-    "cite",
-    "br",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "pre",
-    "div",
-    "video",
-    "source",
-    "code",
-    "img",
-    "details",
-    "summary",
-    "table",
-    "tr",
-    "td",
-    "th",
-    "tbody",
-    "thead",
-    "hr",
-    "span",
-    "small",
-    "sub",
-    "sup",
-    "s",
-    "tg-spoiler",
-    "ruby",
-    "rt",
-    "rp",
-]
+allowed_tags = ['p', 'strong', 'a', 'ul', 'ol', 'li', 'em', 'blockquote', 'cite', 'br', 'h1', 'h2', 'h3', 'h4', 'h5',
+                'h6', 'pre', 'div', 'video', 'source',
+                'code', 'img', 'details', 'summary', 'table', 'tr', 'td', 'th', 'tbody', 'thead', 'hr', 'span', 'small',
+                'sub', 'sup',
+                's', 'tg-spoiler', 'ruby', 'rt', 'rp', 'input']
 
 
 LINK_PATTERN = re.compile(
@@ -611,7 +556,8 @@ def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
     emoji_replacements = get_emoji_replacements() if test_env is False else None
     if emoji_replacements:
         pattern = re.compile(
-            "|".join(re.escape(k) for k in emoji_replacements), re.IGNORECASE
+            "|".join(re.escape(k) for k in emoji_replacements),
+            re.IGNORECASE
         )
         try:
             clean_html = pattern.sub(
@@ -811,6 +757,19 @@ def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
 
             if tag.name == "source":
                 allowed_attrs.extend(["type"])
+
+            if tag.name == 'ol':
+                allowed_attrs.extend(['start'])
+
+            if tag.name == 'input':
+                allowed_attrs.extend(['type', 'checked', 'disabled'])
+                # only allow checkboxes (from markdown task lists), strip any other input type
+                if tag.attrs.get('type') != 'checkbox':
+                    tag.extract()
+                    continue
+
+            if tag.name in ['th', 'td']:
+                allowed_attrs.extend(['style'])
 
             for attr in list(tag.attrs):
                 if attr not in allowed_attrs:
@@ -1306,6 +1265,10 @@ def handle_indented_codeblocks(text: str) -> str:
     code_placeholder = gibberish(10)
     code_snippets, text = stash_code_md(text, code_placeholder, ignore_indented=True)
 
+    # Stash lists since nested lists can interfere with indented code blocks
+    list_placeholder = gibberish(10)
+    list_snippets, text = stash_lists(text, list_placeholder)
+
     # Regex to capture groups of lines starting with at least four spaces or a tab (ignoring lines with only a \n)
     block_regex = re.compile(r'(^(?: {4,}|\t)[^\r\n]*(?:\r?\n|$))+', re.M)
 
@@ -1352,6 +1315,9 @@ def handle_indented_codeblocks(text: str) -> str:
 
     # Do the regex work
     text = re.sub(block_regex, wrap_indented_block, text)
+
+    # Return the lists
+    text = pop_lists(list_snippets, text, list_placeholder)
 
     # Return the footnotes
     text = pop_footnotes(footnote_snippets, text, placeholder)
@@ -1402,22 +1368,19 @@ def markdown_to_html(
         code_snippets, markdown_text = stash_code_html(markdown_text, placeholder)
 
         try:
-            md = markdown2.Markdown(
-                extras={
-                    "middle-word-em": False,
-                    "tables": True,
-                    "fenced-code-blocks": None,
-                    "strike": True,
-                    "tg-spoiler": True,
-                    "link-patterns": [(LINK_PATTERN, r"\1")],
-                    "breaks": {"on_backslash": True},
-                    "tag-friendly": True,
-                    "smarty-pants": True,
-                    "enhanced-images": True,
-                    "footnotes": True,
-                    "markdown-in-html": True,
-                }
-            )
+            md = markdown2.Markdown(extras={'middle-word-em': False,
+                                            'tables': True,
+                                            'fenced-code-blocks': None,
+                                            'strike': True,
+                                            'tg-spoiler': True,
+                                            'task_list': True,
+                                            'link-patterns': [(LINK_PATTERN, r'\1')],
+                                            'breaks': {'on_backslash': True},
+                                            'tag-friendly': True,
+                                            'smarty-pants': True,
+                                            'enhanced-images': True,
+                                            'footnotes': True,
+                                            'markdown-in-html': True})
             raw_html = md.convert(markdown_text)
             # Apply enhanced image attributes after markdown processing
             raw_html = apply_enhanced_image_attributes(raw_html, md)
@@ -1425,20 +1388,17 @@ def markdown_to_html(
             # weird markdown, like https://mander.xyz/u/tty1 and https://feddit.uk/comment/16076443,
             # causes "markdown2.Markdown._color_with_pygments() argument after ** must be a mapping, not bool" error, so try again without fenced-code-blocks extra
             try:
-                md = markdown2.Markdown(
-                    extras={
-                        "middle-word-em": False,
-                        "tables": True,
-                        "strike": True,
-                        "tg-spoiler": True,
-                        "link-patterns": [(LINK_PATTERN, r"\1")],
-                        "breaks": {"on_backslash": True},
-                        "tag-friendly": True,
-                        "smarty-pants": True,
-                        "enhanced-images": True,
-                        "footnotes": True,
-                    }
-                )
+                md = markdown2.Markdown(extras={'middle-word-em': False,
+                                                'tables': True,
+                                                'strike': True,
+                                                'tg-spoiler': True,
+                                                'task_list': True,
+                                                'link-patterns': [(LINK_PATTERN, r'\1')],
+                                                'breaks': {'on_backslash': True},
+                                                'tag-friendly': True,
+                                                'smarty-pants': True,
+                                                'enhanced-images': True,
+                                                'footnotes': True})
                 raw_html = md.convert(markdown_text)
                 # Apply enhanced image attributes after markdown processing
                 raw_html = apply_enhanced_image_attributes(raw_html, md)
@@ -1471,8 +1431,8 @@ def markdown_to_html(
 #    c. raw 'https' strings in code blocks are being converted into <a> links for HTML that Lemmy then converts back into []()
 def piefed_markdown_to_lemmy_markdown(piefed_markdown: str):
     # only difference is newlines for soft breaks.
-    re_breaks = re.compile(r"(\S)(\r\n)")
-    lemmy_markdown = re_breaks.sub(r"\1  \2", piefed_markdown)
+    re_breaks = re.compile(r'(\S)(\r\n)')
+    lemmy_markdown = re_breaks.sub(r'\1\2', piefed_markdown)
     return lemmy_markdown
 
 
@@ -1861,6 +1821,83 @@ def pop_footnotes(footnote_snippets: list, text:str, placeholder: str) -> str:
     return text
 
 
+def stash_lists(text: str, placeholder: str) -> tuple[list, str]:
+    """
+    Stash numbered or bulleted lists so they don't interfere with indented code blocks.
+    """
+
+    lines = text.splitlines(keepends=True)
+
+    # Regex to catch the beginning of a list
+    any_level_list = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+    first_level_list = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+    # Initialize some stuff
+    list_snippets = []
+    output_lines = []
+    line_index = 0
+
+    # Loop through lines
+    while line_index < len(lines):
+        if not first_level_list.match(lines[line_index]):
+            # This is a line that does not match the beginning of a list, don't need a placeholder for it
+            output_lines.append(lines[line_index])
+
+            # Iterate the counter and proceed to the next loop
+            line_index += 1
+            continue
+
+        # Getting here means that this line is the start of a new list
+        list_start = line_index
+
+        # Start looking at the following lines to see if they continue the list or not
+        line_index += 1
+        while line_index < len(lines):
+            line = lines[line_index]
+            if any_level_list.match(line) or line.startswith(("    ", "\t")):
+                # This line continues the list, either as another item or as indented content.
+                line_index += 1
+            elif line.isspace():
+                # Keep blank lines only if followed by indented content in this list item.
+                blank_line_start = line_index
+                while line_index < len(lines) and lines[line_index].isspace():
+                    # Looping through blank lines
+                    line_index += 1
+
+                # This conditional is kind of complex, but basically tries to include any line that is part of a list or
+                # is indented under a list item as part of the stashed list
+                if line_index < len(lines) and (
+                    any_level_list.match(lines[line_index])
+                    or lines[line_index].startswith(("    ", "\t"))
+                ):
+                    line_index += 1
+                else:
+                    # Here we realized that below the blank line is not continuing the list, so just go back to the
+                    # blank line and stash
+                    line_index = blank_line_start
+                    break
+            else:
+                # Getting here means we have reached the end of a stashable section
+                break
+
+        # Getting here means that the list has ended, stash it
+        list_snippets.append("".join(lines[list_start:line_index]))
+
+        # Insert the placeholder text to the output text
+        output_lines.append(f"{placeholder}{len(list_snippets) - 1}$\n")
+
+    text = "".join(output_lines)
+
+    return (list_snippets, text)
+
+
+def pop_lists(list_snippets: list, text: str, placeholder: str) -> str:
+    for i, list_snippet in enumerate(list_snippets):
+        text = text.replace(f"{placeholder}{i}$", list_snippet)
+
+    return text
+
+
 def stash_link_html(text: str, placeholder: str) -> tuple[list, str]:
     link_snippets = []
 
@@ -2019,6 +2056,13 @@ def feed_membership(user: User, feed: Feed) -> int:
     return feed.subscribed(user.id)
 
 
+@cache.memoize(timeout=10)
+def blocklist_membership(user: User, blocklist: Blocklist) -> int:
+    if blocklist is None:
+        return False
+    return blocklist.subscribed(user.id)
+
+
 @cache.memoize(timeout=86400)
 def communities_banned_from(user_id: int) -> List[int]:
     if user_id == 0:
@@ -2092,7 +2136,7 @@ def blocked_users(user_id) -> List[int]:
     if user_id == 0:
         return []
     blocks = db.session.query(UserBlock).filter_by(blocker_id=user_id)
-    return [block.blocked_id for block in blocks]
+    return sorted([block.blocked_id for block in blocks])  # sorted so that in_sorted_list can be used
 
 
 @cache.memoize(timeout=86400)
@@ -3793,22 +3837,14 @@ def add_to_modlog(
     post_id = post.id if post else None
     reply_id = reply.id if reply else None
     reason = shorten_string(reason, 512)
-    db.session.add(
-        ModLog(
-            user_id=actor.id,
-            type=action_type,
-            action=action,
-            target_user_id=target_user_id,
-            community_id=community_id,
-            post_id=post_id,
-            reply_id=reply_id,
-            reason=reason,
-            link=link,
-            link_text=link_text,
-            public=get_setting("public_modlog", False),
-        )
-    )
+    modlog_item = ModLog(user_id=actor.id, type=action_type, action=action, target_user_id=target_user_id,
+                         community_id=community_id, post_id=post_id, reply_id=reply_id,reason=reason, link=link,
+                         link_text=link_text, public=get_setting('public_modlog', False))
+    db.session.add(modlog_item)
     db.session.commit()
+
+    # Fire hook for plugin, after commit so that it has an id field
+    plugins.fire_hook("new_modlog_item", data=modlog_item)
 
 
 def authorise_api_user(auth, return_type=None, id_match=None) -> User | dict | int:
@@ -3846,22 +3882,12 @@ def authorise_api_user(auth, return_type=None, id_match=None) -> User | dict | i
             return user
         elif return_type and return_type == "dict":
             user_ban_community_ids = communities_banned_from(user_id)
-            followed_community_ids = list(
-                db.session.execute(
-                    text(
-                        'SELECT community_id FROM "community_member" WHERE user_id = :user_id'
-                    ),
-                    {"user_id": user_id},
-                ).scalars()
-            )
-            bookmarked_reply_ids = list(
-                db.session.execute(
-                    text(
-                        'SELECT post_reply_id FROM "post_reply_bookmark" WHERE user_id = :user_id'
-                    ),
-                    {"user_id": user_id},
-                ).scalars()
-            )
+            followed_community_ids = sorted(db.session.execute(text(
+                'SELECT community_id FROM "community_member" WHERE user_id = :user_id'),
+                {'user_id': user_id}).scalars())  # sorted so that in_sorted_list can be used
+            bookmarked_reply_ids = list(db.session.execute(text(
+                'SELECT post_reply_id FROM "post_reply_bookmark" WHERE user_id = :user_id'),
+                {'user_id': user_id}).scalars())
             blocked_creator_ids = blocked_users(user_id)
             upvoted_reply_ids = recently_upvoted_post_replies(user_id)
             downvoted_reply_ids = recently_downvoted_post_replies(user_id)
@@ -4070,10 +4096,10 @@ def create_captcha(length=4):
         code += str(random.choice(["2", "3", "4", "5", "6", "8", "9"]))
 
     imagedata = ImageCaptcha().generate(code)
-    image = "data:image/jpeg;base64," + base64.encodebytes(imagedata.read()).decode()
+    image = "data:image/jpeg;base64," + base64.b64encode(imagedata.read()).decode()
 
     audiodata = AudioCaptcha().generate(code)
-    audio = "data:audio/wav;base64," + base64.encodebytes(audiodata).decode()
+    audio = "data:audio/wav;base64," + base64.b64encode(audiodata).decode()
 
     uuid = os.urandom(12).hex()
 
@@ -4457,8 +4483,13 @@ def get_deduped_post_ids(
     return post_ids
 
 
-def post_ids_to_models(post_ids: List[int], sort: str):
+def post_ids_to_models(post_ids: List[int], sort: str, segregate_instance_stickies: bool = False):
     posts = Post.query.filter(Post.id.in_([p for p in post_ids]))
+
+    # Put instance stickies at top if set
+    if segregate_instance_stickies:
+        posts = posts.order_by(desc(Post.instance_sticky))
+
     # Final sorting
     if sort == "" or sort == "hot":
         posts = posts.order_by(desc(Post.ranking)).order_by(desc(Post.posted_at))
@@ -6200,6 +6231,38 @@ def calculate_rss_cache_timeout(posts):
 
 def months_since(dt: datetime):
     """ How many months have passed since dt """
-
     now = datetime.now()
     return (now.year - dt.year) * 12 + now.month - dt.month
+
+
+# Types on activitypub objects are strings, 99.9% of the time but theoretically they can be lists of strings,
+# see https://www.w3.org/TR/activitystreams-vocabulary/#dfn-type
+# Usage: activity_is_type(activity, 'Group') or activity_is_type(activity, ['Page', 'Note']) if checking for multiple types.
+def activity_is_type(obj: dict, type_to_find: str | list | tuple | set) -> bool:
+    obj_type = obj.get('type')
+
+    # when obj['type'] is a string (most common case)
+    if isinstance(obj_type, str):
+        if isinstance(type_to_find, str):
+            return obj_type == type_to_find
+        elif isinstance(type_to_find, (list, tuple, set)):
+            return obj_type in type_to_find
+
+    # when it's a list
+    elif isinstance(obj_type, (list, tuple, set)):
+        if isinstance(type_to_find, str):
+            return type_to_find in obj_type
+        elif isinstance(type_to_find, (list, tuple, set)):
+            return bool(set(obj_type) & set(type_to_find))  # never turn down a chance to use set intersection, it makes you look brainy
+
+    return False
+
+
+def get_notable_accounts():
+    def username(url):
+        parts = url.strip().split('/u/')
+        return parts[-1].lower()
+    try:
+        return sorted([username(url) for url in file_get_contents('notable.txt').split('\n')])
+    except:
+        return []

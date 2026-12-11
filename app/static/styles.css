@@ -2457,7 +2457,7 @@ details {
   display: none;
 }
 
-#add_local_community_form #url, #new_feed_form #url {
+#add_local_community_form #url, #new_feed_form #url, #new_blocklist_form #url {
   width: 297px;
   width: calc(var(--spacing-16) * 18.5625); /* 297px */
   display: inline-block;
@@ -2471,6 +2471,11 @@ details {
   overflow-y: auto;
   height: 230px;
   height: calc(var(--spacing-16) * 14.375); /* 230px */
+}
+
+#incr_scheduled_for {
+  position: relative;
+  top: 5px;
 }
 
 .table tr th {
@@ -2690,10 +2695,16 @@ a.unread:before, div.unread:before {
   font-family: monospace;
   padding: var(--spacing-4) var(--spacing-8);
   margin-left: var(--spacing-20);
+  overflow-x: auto;
   border-style: solid;
   border-color: var(--bs-secondary-border-subtle);
   border-width: var(--border-2);
   border-radius: var(--spacing-4);
+}
+.post_body pre > code, .comment_body pre > code, #preview pre > code, .reply_preview pre > code, .accordion-body pre > code, .post_col pre > code, #about_community .card-body pre > code, .message_body pre > code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
 }
 .post_body .post_source pre, .comment_body .post_source pre, #preview .post_source pre, .reply_preview .post_source pre, .accordion-body .post_source pre, .post_col .post_source pre, #about_community .card-body .post_source pre, .message_body .post_source pre {
   padding-top: var(--spacing-16);
@@ -2711,6 +2722,9 @@ a.unread:before, div.unread:before {
 }
 .post_body code .before, .comment_body code .before, #preview code .before, .reply_preview code .before, .accordion-body code .before, .post_col code .before, #about_community .card-body code .before, .message_body code .before {
   float: right;
+  position: sticky;
+  right: 0;
+  z-index: 1;
 }
 .post_body code .btn:hover, .comment_body code .btn:hover, #preview code .btn:hover, .reply_preview code .btn:hover, .accordion-body code .btn:hover, .post_col code .btn:hover, #about_community .card-body code .btn:hover, .message_body code .btn:hover {
   background-color: var(--black-tint-02);
@@ -2727,6 +2741,12 @@ a.unread:before, div.unread:before {
 .post_body ol li > p, .post_body ul li > p, .comment_body ol li > p, .comment_body ul li > p, #preview ol li > p, #preview ul li > p, .reply_preview ol li > p, .reply_preview ul li > p, .accordion-body ol li > p, .accordion-body ul li > p, .post_col ol li > p, .post_col ul li > p, #about_community .card-body ol li > p, #about_community .card-body ul li > p, .message_body ol li > p, .message_body ul li > p {
   margin-bottom: 0;
 }
+.post_body ol li:has(> input.task-list-item-checkbox), .post_body ul li:has(> input.task-list-item-checkbox), .comment_body ol li:has(> input.task-list-item-checkbox), .comment_body ul li:has(> input.task-list-item-checkbox), #preview ol li:has(> input.task-list-item-checkbox), #preview ul li:has(> input.task-list-item-checkbox), .reply_preview ol li:has(> input.task-list-item-checkbox), .reply_preview ul li:has(> input.task-list-item-checkbox), .accordion-body ol li:has(> input.task-list-item-checkbox), .accordion-body ul li:has(> input.task-list-item-checkbox), .post_col ol li:has(> input.task-list-item-checkbox), .post_col ul li:has(> input.task-list-item-checkbox), #about_community .card-body ol li:has(> input.task-list-item-checkbox), #about_community .card-body ul li:has(> input.task-list-item-checkbox), .message_body ol li:has(> input.task-list-item-checkbox), .message_body ul li:has(> input.task-list-item-checkbox) {
+  list-style-type: none;
+}
+.post_body ol li .task-list-item-checkbox, .post_body ul li .task-list-item-checkbox, .comment_body ol li .task-list-item-checkbox, .comment_body ul li .task-list-item-checkbox, #preview ol li .task-list-item-checkbox, #preview ul li .task-list-item-checkbox, .reply_preview ol li .task-list-item-checkbox, .reply_preview ul li .task-list-item-checkbox, .accordion-body ol li .task-list-item-checkbox, .accordion-body ul li .task-list-item-checkbox, .post_col ol li .task-list-item-checkbox, .post_col ul li .task-list-item-checkbox, #about_community .card-body ol li .task-list-item-checkbox, #about_community .card-body ul li .task-list-item-checkbox, .message_body ol li .task-list-item-checkbox, .message_body ul li .task-list-item-checkbox {
+  margin-right: 3px;
+}
 .post_body img[align=left], .comment_body img[align=left], #preview img[align=left], .reply_preview img[align=left], .accordion-body img[align=left], .post_col img[align=left], #about_community .card-body img[align=left], .message_body img[align=left] {
   margin-right: var(--spacing-12);
   margin-bottom: var(--spacing-12);
@@ -2741,6 +2761,10 @@ a.unread:before, div.unread:before {
   display: block;
   margin: 0 auto var(--spacing-12) auto;
   float: none;
+}
+
+#about_community .card-body img {
+  height: var(--spacing-20) !important;
 }
 
 .comment_body img {

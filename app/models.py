@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import math
 import os
@@ -30,6 +32,7 @@ from sqlalchemy.ext.mutable import MutableList
 from sqlalchemy_searchable import SearchQueryMixin
 from sqlalchemy_utils.types import \
     TSVectorType  # https://sqlalchemy-searchable.readthedocs.io/en/latest/installation.html
+from cryptography.fernet import Fernet
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from app import db, login, cache, celery, httpx_client, constants, app_bcrypt
@@ -327,7 +330,7 @@ class Licence(db.Model):
 
 class Language(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    code = db.Column(db.String(5), index=True)
+    code = db.Column(db.String(10), index=True)
     name = db.Column(db.String(50))
 
 
@@ -883,15 +886,18 @@ class Community(db.Model):
 
     # instances that have users which are members of this community. (excluding the current instance)
     def following_instances(self, include_dormant=False, mod_hosts_only=False) -> List[Instance]:
-        instances = db.session.query(Instance).join(User, User.instance_id == Instance.id).join(CommunityMember,
-                                                                                                CommunityMember.user_id == User.id)
-        instances = instances.filter(CommunityMember.community_id == self.id, CommunityMember.is_banned == False)
-        if mod_hosts_only:
-            instances = instances.filter(CommunityMember.is_moderator == True)
+        # The membership-derived instance ids are cached; dormant/gone_forever are checked fresh on every call
+        instance_ids = _community_following_instance_ids(self.id, mod_hosts_only)
+        if not instance_ids:
+            return []
+        instances = db.session.query(Instance).filter(Instance.id.in_(instance_ids), Instance.gone_forever == False)
         if not include_dormant:
             instances = instances.filter(Instance.dormant == False)
-        instances = instances.filter(Instance.id != 1, Instance.gone_forever == False)
-        return instances.distinct().all()
+        return instances.all()
+
+    def invalidate_following_instances(self):
+        cache.delete_memoized(_community_following_instance_ids, self.id, False)
+        cache.delete_memoized(_community_following_instance_ids, self.id, True)
 
 
     def has_followers_from_domain(self, domain: str) -> bool:
@@ -1049,7 +1055,7 @@ class User(UserMixin, db.Model):
     newsletter = db.Column(db.Boolean, default=True)
     email_unread = db.Column(db.Boolean, default=True)  # True if they want to receive 'unread notifications' emails
     email_unread_sent = db.Column(db.Boolean)  # True after a 'unread notifications' email has been sent. None for remote users
-    receive_message_mode = db.Column(db.String(20), default='Closed')  # possible values: Open, TrustedOnly, Closed
+    receive_message_mode = db.Column(db.String(20), default='Closed')  # possible values: Open, TrustedOnly, Closed. Seem used, see user.accept_private_messages
     bounces = db.Column(db.SmallInteger, default=0)
     timezone = db.Column(db.String(30))
     reputation = db.Column(db.Float, default=0.0)
@@ -1131,6 +1137,8 @@ class User(UserMixin, db.Model):
     extra_fields = db.relationship('UserExtraField', lazy='dynamic', cascade="all, delete-orphan")
     roles = db.relationship('Role', secondary=user_role, lazy='dynamic')
     passkeys = db.relationship('Passkey', lazy='dynamic', cascade="all, delete-orphan")
+    totp_secrets = db.relationship('UserTotpSecret', lazy='dynamic', cascade="all, delete-orphan")
+    trusted_devices = db.relationship('UserTrustedDevice', lazy='dynamic', cascade="all, delete-orphan")
     modlog_target = db.relationship('ModLog', lazy='dynamic', foreign_keys="ModLog.target_user_id", back_populates='target_user', cascade="all, delete-orphan")
     modlog_actor = db.relationship('ModLog', lazy='dynamic', foreign_keys="ModLog.user_id", back_populates='author', cascade="all, delete-orphan")
 
@@ -1565,6 +1573,22 @@ class User(UserMixin, db.Model):
         db.session.query(CommunityBlock).filter(CommunityBlock.user_id == self.id).delete()
         db.session.query(CommunityFlairBlock).filter(CommunityFlairBlock.user_id == self.id).delete()
         db.session.query(CommunityBan).filter(CommunityBan.user_id == self.id).delete()
+        # blocklists owned by this user - take away the blocks they gave subscribers, then delete them
+        owned_blocklists = db.session.query(Blocklist).filter(Blocklist.user_id == self.id).all()
+        if owned_blocklists:
+            from app.shared.blocklist import remove_blocklist_locally
+            for owned_blocklist in owned_blocklists:
+                remove_blocklist_locally(owned_blocklist)
+        # this user being on, or subscribed to, other people's blocklists
+        db.session.execute(text('UPDATE "blocklist" SET num_blocked = GREATEST(num_blocked - 1, 0) '
+                                'WHERE id IN (SELECT blocklist_id FROM "blocklist_item" WHERE user_id = :user_id)'),
+                           {'user_id': self.id})
+        db.session.execute(text('UPDATE "blocklist" SET subscriptions_count = GREATEST(subscriptions_count - 1, 0) '
+                                'WHERE id IN (SELECT blocklist_id FROM "blocklist_member" WHERE user_id = :user_id)'),
+                           {'user_id': self.id})
+        db.session.query(BlocklistJoinRequest).filter(BlocklistJoinRequest.user_id == self.id).delete()
+        db.session.query(BlocklistMember).filter(BlocklistMember.user_id == self.id).delete()
+        db.session.query(BlocklistItem).filter(BlocklistItem.user_id == self.id).delete()
         db.session.query(BotChallenge).filter(BotChallenge.user_id == self.id).delete()
         db.session.query(BotChallenge).filter(BotChallenge.sent_by == self.id).delete()
         db.session.query(CommunityJoinRequest).filter(CommunityJoinRequest.user_id == self.id).delete()
@@ -1682,6 +1706,17 @@ class User(UserMixin, db.Model):
 
         return True
 
+    # whether this user's 'Accept private messages from' setting allows PMs from the given sender.
+    # Mirrors the incoming-PM checks in app/activitypub/routes.py
+    def accepts_pm_from(self, sender):
+        if self.accept_private_messages is None or self.accept_private_messages == 0:
+            return False
+        if self.accept_private_messages == 1:
+            return sender.is_local()
+        if self.accept_private_messages == 2:
+            return sender.is_local() or sender.instance.trusted
+        return True
+
     # instances that have users which follow this user. (excluding the current instance). Optionally limit to instances of the specificed software type
     def following_instances(self, include_dormant=False, software: List[str] | None = None) -> List[Instance]:
         instances = db.session.query(Instance).join(User, User.instance_id == Instance.id).\
@@ -1778,8 +1813,8 @@ class Post(db.Model):
                             backref=db.backref('posts', lazy='dynamic'))
 
     ap_id = db.Column(db.String(255), index=True, unique=True)
-    ap_create_id = db.Column(db.String(100))
-    ap_announce_id = db.Column(db.String(100))
+    ap_create_id = db.Column(db.String(255))
+    ap_announce_id = db.Column(db.String(255))
     ap_updated = db.Column(db.DateTime)  # When the remote instance edited the Post. Useful when local instance has been offline and a flurry of potentially out of order updates are coming in.
 
     search_vector = db.Column(TSVectorType('title', 'body', weights={"title": "A", "body": "B"}, auto_index=False))
@@ -1887,7 +1922,8 @@ class Post(db.Model):
         from app.utils import allowlist_html, markdown_to_html, html_to_text, microblog_content_to_title, \
             microblog_content_to_link, blocked_phrases, get_setting, \
             is_image_url, is_video_url, domain_from_url, opengraph_parse, shorten_string, fixup_url, \
-            is_video_hosting_site, communities_banned_from, recently_upvoted_posts, blocked_users
+            is_video_hosting_site, communities_banned_from, recently_upvoted_posts, blocked_users, \
+            blocked_or_banned_instances
 
         microblog = False
         private = False
@@ -2179,12 +2215,13 @@ class Post(db.Model):
             community.last_active = utcnow()
             db.session.execute(text('UPDATE "user" SET post_count = post_count + 1, last_seen = now() WHERE id = :user_id'),
                                {'user_id': user.id})
-            db.session.execute(text('UPDATE "site" SET last_active = NOW()'))
             try:
                 db.session.commit()
             except IntegrityError:
                 db.session.rollback()
                 return Post.query.filter_by(ap_id=request_json['object']['id']).one()
+            from app.utils import mark_site_active
+            mark_site_active()
 
             if post.type == POST_TYPE_GALLERY:
                 for weight, file in enumerate(post.gallery):
@@ -2202,8 +2239,8 @@ class Post(db.Model):
                             recipient = User.query.filter_by(ap_profile_id=profile_id, ap_id=None).first()
                             if recipient:
                                 blocked_senders = blocked_users(recipient.id)
-                                if post.user_id not in blocked_senders:
-                                    author = User.query.get(post.user_id).first()
+                                if post.user_id not in blocked_senders and post.instance_id not in blocked_or_banned_instances(recipient.id):
+                                    author = User.query.get(post.user_id)
                                     targets_data = {'gen': '0',
                                                     'post_id': post.id,
                                                     'post_body': post.body,
@@ -2856,8 +2893,8 @@ class PostReply(db.Model):
     collapsible = db.Column(db.Boolean, default=True)
 
     ap_id = db.Column(db.String(255), index=True, unique=True)
-    ap_create_id = db.Column(db.String(100))
-    ap_announce_id = db.Column(db.String(100))
+    ap_create_id = db.Column(db.String(255))
+    ap_announce_id = db.Column(db.String(255))
     ap_updated = db.Column(db.DateTime)  # When the remote instance edited the PostReply. Useful when local instance has been offline and a flurry of potentially out of order updates are coming in.
 
     search_vector = db.Column(TSVectorType('body', auto_index=False))
@@ -3000,8 +3037,9 @@ class PostReply(db.Model):
                 post.community.last_active = post.last_active = utcnow()
             session.execute(text('UPDATE "user" SET post_reply_count = post_reply_count + 1, last_seen = now() WHERE id = :user_id'),
                                {'user_id': user.id})
-            session.execute(text('UPDATE "site" SET last_active = NOW()'))
             session.commit()
+            from app.utils import mark_site_active
+            mark_site_active()
 
             # update reply_count_cross_posted
             if post.cross_posts and len(post.cross_posts) > 0:
@@ -3440,6 +3478,7 @@ class UserBlock(db.Model):
     blocker_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)
     blocked_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)
     created_at = db.Column(db.DateTime, default=utcnow)
+    blocked_via_blocklist = db.Column(db.Boolean, default=False)
 
 
 class Settings(db.Model):
@@ -3499,7 +3538,8 @@ class PostVote(db.Model):
             'ix_post_vote_post_created',
             'post_id', 'created_at'
         ),
-        db.Index('ix_post_vote_created', 'created_at')
+        db.Index('ix_post_vote_created', 'created_at'),
+        db.Index('ix_post_vote_post_id_user_id', 'post_id', 'user_id'),  # for finding an existing vote in Post.vote()
     )
 
 
@@ -3518,7 +3558,8 @@ class PostReplyVote(db.Model):
             'ix_post_reply_vote_reply_created',
             'post_reply_id', 'created_at'
         ),
-        db.Index('ix_post_reply_vote_created', 'created_at')
+        db.Index('ix_post_reply_vote_created', 'created_at'),
+        db.Index('ix_post_reply_vote_post_reply_id_user_id', 'post_reply_id', 'user_id'),  # for finding an existing vote in PostReply.vote()
     )
 
 
@@ -3896,8 +3937,129 @@ def load_user(id):
     return db.session.query(User).get(int(id))
 
 
-# --- Feeds Models ---
+# --- Blocklist Models ---
+class BlocklistItem(db.Model):      # people who are blocked by the blocklist
+    id = db.Column(db.Integer, primary_key=True)
+    blocklist_id = db.Column(db.Integer, db.ForeignKey('blocklist.id'), index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)
 
+
+class BlocklistMember(db.Model):    # subscribers to the blocklist
+    id = db.Column(db.Integer, primary_key=True)
+    blocklist_id = db.Column(db.Integer, db.ForeignKey('blocklist.id'), index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)
+    is_owner = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+
+class Blocklist(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)   # owner
+    title = db.Column(db.String(256))  # Human name
+    machine_name = db.Column(db.String(50), index=True)  # url
+    description = db.Column(db.Text)  # markdown
+    description_html = db.Column(db.Text)  # html equivalent of above markdown
+    public_key = db.Column(db.Text)
+    private_key = db.Column(db.Text)
+    subscriptions_count = db.Column(db.Integer, default=0)
+    instance_id = db.Column(db.Integer, db.ForeignKey('instance.id'), index=True)
+    instance = db.relationship('Instance', lazy='joined', foreign_keys=[instance_id])
+
+    num_blocked = db.Column(db.Integer, default=0)
+    created_at = db.Column(db.DateTime, default=utcnow)
+    last_edit = db.Column(db.DateTime, default=utcnow)
+
+    ap_id = db.Column(db.String(255), index=True)
+    ap_profile_id = db.Column(db.String(255), index=True, unique=True)
+    ap_public_url = db.Column(db.String(255))
+    ap_followers_url = db.Column(db.String(255))
+    ap_following_url = db.Column(db.String(255))
+    ap_domain = db.Column(db.String(255))
+    ap_preferred_username = db.Column(db.String(255))
+    ap_fetched_at = db.Column(db.DateTime)
+    ap_deleted_at = db.Column(db.DateTime)
+    ap_inbox_url = db.Column(db.String(255))
+    ap_outbox_url = db.Column(db.String(255))
+    ap_moderators_url = db.Column(db.String(255))
+
+    items = db.relationship('BlocklistItem', lazy='dynamic', cascade="all, delete-orphan")
+
+    def __repr__(self):
+        return '<Blocklist {}_{}>'.format(self.machine_name, self.id)
+
+    def display_name(self) -> str:
+        if self.ap_id is None:
+            return self.title
+        else:
+            return f"{self.title}@{self.ap_domain}"
+
+    def link(self) -> str:
+        if self.ap_id is None:
+            return self.machine_name
+        else:
+            return self.ap_id.lower()
+
+    def lemmy_link(self) -> str:
+        if self.ap_id is None:
+            return f"%{self.machine_name}@{current_app.config['SERVER_NAME']}"
+        else:
+            return f"%{self.ap_id.lower()}"
+
+    def creator(self):
+        owner = db.session.query(User).get(self.user_id)
+        return owner.ap_id if owner.ap_id else owner.user_name
+
+    def subscribed(self, user_id: int) -> int:
+        if user_id is None:
+            return SUBSCRIPTION_NONMEMBER
+        subscription = db.session.query(BlocklistMember).filter_by(user_id=user_id, blocklist_id=self.id).first()
+        if subscription:
+            if subscription.is_owner:
+                return SUBSCRIPTION_OWNER
+            return SUBSCRIPTION_MEMBER
+        else:
+            join_request = db.session.query(BlocklistJoinRequest).filter_by(user_id=user_id, blocklist_id=self.id).first()
+            if join_request:
+                return SUBSCRIPTION_PENDING
+            else:
+                return SUBSCRIPTION_NONMEMBER
+
+    def profile_id(self):
+        retval = self.ap_profile_id if self.ap_profile_id else f"{current_app.config['SERVER_URL']}/b/{self.machine_name}"
+        return retval.lower()
+
+    def public_url(self):
+        result = self.ap_public_url if self.ap_public_url else f"{current_app.config['SERVER_URL']}/b/{self.machine_name}"
+        return result
+
+    def is_local(self):
+        return self.ap_id is None or self.profile_id().startswith(current_app.config['SERVER_URL'])
+
+    def local_url(self):
+        if self.is_local():
+            return self.ap_profile_id
+        else:
+            return f"{current_app.config['SERVER_URL']}/b/{self.ap_id}"
+
+    # instances that have users which are subscribed to this blocklist. (excluding the current instance)
+    def following_instances(self, include_dormant=False) -> List[Instance]:
+        instances = db.session.query(Instance).join(User, User.instance_id == Instance.id).\
+            join(BlocklistMember, BlocklistMember.user_id == User.id)
+        instances = instances.filter(BlocklistMember.blocklist_id == self.id)
+        if not include_dormant:
+            instances = instances.filter(Instance.dormant == False)
+        instances = instances.filter(Instance.id != 1, Instance.gone_forever == False)
+        return instances.distinct().all()
+
+
+class BlocklistJoinRequest(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    uuid = db.Column(UUID(as_uuid=True), index=True, default=uuid.uuid4)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'))
+    blocklist_id = db.Column(db.Integer, db.ForeignKey('blocklist.id'), index=True)
+
+
+# --- Feeds Models ---
 class FeedItem(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     feed_id = db.Column(db.Integer, db.ForeignKey('feed.id'), index=True)
@@ -4322,6 +4484,54 @@ class RssFeedItem(db.Model):
     __table_args__ = (
         db.UniqueConstraint('feed_id', 'guid'),
     )
+
+
+def _totp_fernet() -> Fernet:
+    key = base64.urlsafe_b64encode(hashlib.sha256(current_app.config['SECRET_KEY'].encode()).digest())
+    return Fernet(key)
+
+
+class UserTotpSecret(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    totp_secret = db.Column(db.String(165))  # Fernet-encrypted, never plaintext
+    created_at = db.Column(db.DateTime, default=utcnow)
+    last_used_at = db.Column(db.DateTime)
+
+    def set_secret(self, plaintext: str):
+        self.totp_secret = _totp_fernet().encrypt(plaintext.encode()).decode()
+
+    def get_secret(self) -> str:
+        return _totp_fernet().decrypt(self.totp_secret.encode()).decode()
+
+
+class UserTrustedDevice(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    token = db.Column(db.String(150))
+    created_at = db.Column(db.DateTime, default=utcnow)
+    last_used_at = db.Column(db.DateTime)
+    expires_at = db.Column(db.DateTime)
+    user_agent = db.Column(db.String(150))
+
+    def device_type(self):
+        ua = self.user_agent.lower()
+        if "mobile" in ua or "iphone" in ua:
+            return "phone"
+        if "ipad" in ua or "tablet" in ua:
+            return "tablet"
+        return "desktop"
+
+
+@cache.memoize(timeout=60)
+def _community_following_instance_ids(community_id: int, mods_only: bool) -> List[int]:
+    # ids of remote instances that have non-banned users who are members of the community.
+    query = db.session.query(User.instance_id).join(CommunityMember, CommunityMember.user_id == User.id). \
+        filter(CommunityMember.community_id == community_id, CommunityMember.is_banned == False,
+               User.instance_id != 1, User.instance_id != None)
+    if mods_only:
+        query = query.filter(CommunityMember.is_moderator == True)
+    return [row[0] for row in query.distinct()]
 
 
 def _large_community_subscribers() -> float:

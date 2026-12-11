@@ -5,7 +5,9 @@ from flask_smorest import abort
 
 from app import limiter
 from app.api.alpha import bp, site_bp, misc_bp, comm_bp, feed_bp, topic_bp, user_bp, \
-    reply_bp, post_bp, private_message_bp, upload_bp, admin_bp
+    reply_bp, post_bp, private_message_bp, upload_bp, admin_bp, blocklist_bp
+from app.api.alpha.utils.blocklist import get_blocklist, get_blocklist_list, post_blocklist_follow, post_blocklist, \
+    put_blocklist, post_blocklist_delete
 from app.api.alpha.utils.community import get_community, get_community_list, post_community_follow, \
     post_community_block, post_community, put_community, put_community_subscribe, post_community_delete, \
     get_community_moderate_bans, put_community_moderate_unban, post_community_moderate_ban, \
@@ -39,7 +41,8 @@ from app.api.alpha.utils.user import get_user, post_user_block, get_user_unread_
     put_user_mark_all_notifications_read, post_user_verify_credentials, post_user_set_flair, get_user_details, \
     get_user_media, post_user_set_note, post_user_ban, post_user_unban, post_user_register, get_user_captcha, \
     post_user_logout, post_user_follow, post_user_unfollow, get_user_activity_alerts, post_user_activity_alert, \
-    post_user_activity_alert_delete
+    post_user_activity_alert_delete, get_user_block_list_all, post_user_filter, put_user_filter, \
+    post_user_filter_delete, get_user_filter_list, get_user_filter
 from app.api.alpha.utils.admin import get_registration_list, put_registration_approve
 from app.constants import *
 from app.utils import orjson_response, get_setting, auth_required_if_private
@@ -183,6 +186,20 @@ def get_alpha_suggest_completion(data):
         return abort(400, message="alpha api is not enabled")
     resp = get_suggestion(data)
     return GetSuggestCompletionResponse().load(resp)
+
+@misc_bp.route('/modlog', methods=['GET'])  # Get Modlog
+@misc_bp.doc(summary="Get modlog.")
+@misc_bp.arguments(GetModLogRequest, location="query")
+@misc_bp.response(200, GetModLogResponse)
+@misc_bp.alt_response(400, schema=DefaultError)
+@misc_bp.alt_response(429, schema=DefaultError)
+@auth_required_if_private
+def alpha_miscellaneous_modlog(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = get_modlog(auth, data)
+    return GetModLogResponse().load(resp)
 
 
 # Community
@@ -530,6 +547,97 @@ def put_alpha_feed_subscribe(data):
     return FeedView().load(resp)
 
 
+# Blocklist
+@blocklist_bp.route('/blocklist', methods=["GET"])
+@blocklist_bp.doc(summary="Get a blocklist, including the accounts on it")
+@blocklist_bp.arguments(GetBlocklistRequest, location="query")
+@blocklist_bp.response(200, BlocklistView)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def get_alpha_blocklist(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = get_blocklist(auth, data)
+    validated = BlocklistView().load(resp)
+    return orjson_response(validated)
+
+
+@blocklist_bp.route('/blocklist/list', methods=["GET"])
+@blocklist_bp.doc(summary="Get list of blocklists")
+@blocklist_bp.arguments(BlocklistListRequest, location="query")
+@blocklist_bp.response(200, BlocklistListResponse)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def get_alpha_blocklist_list(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = get_blocklist_list(auth, data)
+    validated = BlocklistListResponse().load(resp)
+    return orjson_response(validated)
+
+
+@blocklist_bp.route("/blocklist/follow", methods=["POST"])
+@blocklist_bp.doc(summary="Subscribe / unsubscribe to a blocklist. Subscribing blocks everyone on it.")
+@blocklist_bp.arguments(FollowBlocklistRequest)
+@blocklist_bp.response(200, BlocklistView)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_blocklist_follow(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    blocklist = post_blocklist_follow(auth, data)
+    resp = get_blocklist(auth, {'id': blocklist.id})
+    validated = BlocklistView().load(resp)
+    return orjson_response(validated)
+
+
+@blocklist_bp.route("/blocklist", methods=["POST"])
+@blocklist_bp.doc(summary="Create a new blocklist.")
+@blocklist_bp.arguments(CreateBlocklistRequest)
+@blocklist_bp.response(200, BlocklistView)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@blocklist_bp.alt_response(429, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_blocklist(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    with limiter.limit('10/day', exempt_when=is_trusted_request):
+        auth = request.headers.get('Authorization')
+        resp = post_blocklist(auth, data)
+        return BlocklistView().load(resp)
+
+
+@blocklist_bp.route("/blocklist", methods=["PUT"])
+@blocklist_bp.doc(summary="Edit blocklist.")
+@blocklist_bp.arguments(EditBlocklistRequest)
+@blocklist_bp.response(200, BlocklistView)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def put_alpha_blocklist(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = put_blocklist(auth, data)
+    return BlocklistView().load(resp)
+
+
+@blocklist_bp.route("/blocklist/delete", methods=["POST"])
+@blocklist_bp.doc(summary="Delete a blocklist.")
+@blocklist_bp.arguments(DeleteBlocklistRequest)
+@blocklist_bp.response(200, BlocklistView)
+@blocklist_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_blocklist_delete(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = post_blocklist_delete(auth, data)
+    return BlocklistView().load(resp)
+
+
 list_posts_response = ListPostsResponse()
 
 
@@ -555,7 +663,7 @@ def get_alpha_post_list(data):
 @post_bp.route('/post/list2', methods=['GET'])
 @post_bp.doc(summary="List posts. For testing only, do not use.")
 @post_bp.arguments(ListPostsRequest2, location="query", unknown=INCLUDE)
-@post_bp.response(200, ListPostsResponse)
+@post_bp.response(200, ListPostsResponse2)
 @post_bp.alt_response(400, schema=DefaultError)
 @auth_required_if_private
 def get_alpha_post_list2(data):
@@ -564,7 +672,7 @@ def get_alpha_post_list2(data):
     auth = request.headers.get('Authorization')
     resp = get_post_list2(auth, data)
     if data.get('debug') or current_app.debug:
-        validated = ListPostsResponse().load(resp)
+        validated = ListPostsResponse2().load(resp)
         return orjson_response(validated)
     else:
         return orjson_response(resp)
@@ -1377,7 +1485,7 @@ def get_alpha_topic_list(data):
 @topic_bp.route('/topic/subscribe', methods=["PUT"])
 @topic_bp.doc(summary="Get notifications for new posts in a topic.")
 @topic_bp.arguments(TopicSubscribeRequest)
-@topic_bp.response(200, TopicView(exclude=("children",)), 
+@topic_bp.response(200, TopicSubscribeResponse,
                    description="Does not include children in response.")
 @topic_bp.alt_response(400, schema=DefaultError)
 @auth_required_if_private
@@ -1386,7 +1494,7 @@ def put_alpha_topic_subscribe(data):
         return abort(400, message="alpha api is not enabled")
     auth = request.headers.get('Authorization')
     resp = put_topic_subscribe(auth, data)
-    return TopicView(exclude=("children",)).load(resp)
+    return TopicSubscribeResponse().load(resp)
 
 
 # Domain
@@ -1447,6 +1555,20 @@ def post_alpha_user_login(data):
     with limiter.limit('20/hour', exempt_when=is_trusted_request):
         resp = log_user_in(data, SRC_API)
         return UserLoginResponse().load(resp)
+
+
+@user_bp.route('/user/logout', methods=['POST'])
+@user_bp.doc(summary="Logout / Revoke JWT token")
+@user_bp.response(200, LogoutResponse)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_user_logout():
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = post_user_logout(auth)
+    with limiter.limit('5/minute', exempt_when=is_trusted_request):
+        return LogoutResponse().load(resp)
 
 
 @user_bp.route('/user/unread_count', methods=['GET'])
@@ -1516,6 +1638,89 @@ def post_alpha_user_block(data):
     auth = request.headers.get('Authorization')
     resp = post_user_block(auth, data)
     return UserBlockResponse().load(resp)
+
+
+@user_bp.route('/user/block/list_all', methods=['GET'])
+@user_bp.doc(summary="Get blocks of all types for a user.")
+@user_bp.arguments(UserAllBlockRequest, location="query")
+@user_bp.response(200, UserAllBlockResponse)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def get_alpha_user_block_list_all(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = get_user_block_list_all(auth, data)
+    return UserAllBlockResponse().load(resp)
+
+
+@user_bp.route('user/filter/list', methods=['GET'])
+@user_bp.doc(summary="Get a list of the user's keyword filters.")
+@user_bp.arguments(FilterListRequest, location="query")
+@user_bp.response(200, FilterListResponse)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def get_alpha_user_filter_list(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get("Authorization")
+    resp = get_user_filter_list(auth, data)
+    return FilterListResponse().load(resp)
+
+
+@user_bp.route("user/filter", methods=["GET"])
+@user_bp.doc(summary="Get information about a keyword filter.")
+@user_bp.arguments(SingleFilterRequest, location="query")
+@user_bp.response(200, KeywordFilter)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def get_alpha_user_filter(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get("Authorization")
+    resp = get_user_filter(auth, data)
+    return KeywordFilter().load(resp)
+
+
+@user_bp.route('/user/filter', methods=['POST'])
+@user_bp.doc(summary="Create a new keyword filter")
+@user_bp.arguments(AddFilterRequest)
+@user_bp.response(200, KeywordFilter)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_user_filter(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get('Authorization')
+    resp = post_user_filter(auth, data)
+    return KeywordFilter().load(resp)
+
+
+@user_bp.route("/user/filter", methods=["PUT"])
+@user_bp.doc(summary="Edit keyword filter")
+@user_bp.arguments(EditFilterRequest)
+@user_bp.response(200, KeywordFilter)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def put_alpha_user_filter(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get("Authorization")
+    resp = put_user_filter(auth, data)
+    return KeywordFilter().load(resp)
+
+
+@user_bp.route("user/filter/delete", methods=["POST"])
+@user_bp.doc(summary="Delete a keyword filter")
+@user_bp.arguments(SingleFilterRequest)
+@user_bp.response(200)
+@user_bp.alt_response(400, schema=DefaultError)
+@auth_required_if_private
+def post_alpha_user_filter_delete(data):
+    if not enable_api():
+        return abort(400, message="alpha api is not enabled")
+    auth = request.headers.get("Authorization")
+    post_user_filter_delete(auth, data)
 
 
 @user_bp.route('/user/mark_all_as_read', methods=['POST'])
@@ -1640,20 +1845,6 @@ def post_alpha_user_set_flair(data):
     return UserSetFlairResponse().load(resp)
 
 
-@user_bp.route('/user/logout', methods=['POST'])
-@user_bp.doc(summary="Logout / revoke the current JWT token.")
-@user_bp.response(200, LogoutResponse)
-@user_bp.alt_response(400, schema=DefaultError)
-@auth_required_if_private
-def post_alpha_user_logout():
-    if not enable_api():
-        return abort(400, message="alpha api is not enabled")
-    auth = request.headers.get('Authorization')
-    resp = post_user_logout(auth)
-    with limiter.limit('5/minute', exempt_when=is_trusted_request):
-        return LogoutResponse().load(resp)
-
-
 @user_bp.route('/user/follow', methods=['POST'])
 @user_bp.doc(summary="Follow a user")
 @user_bp.arguments(UserFollowRequest)
@@ -1732,8 +1923,9 @@ def post_alpha_user_unban(data):
 def post_alpha_user_register(data):
     if not enable_api():
         return abort(400, message="alpha api is not enabled")
-    resp = post_user_register(data)
-    return UserRegistrationRequest().load(resp)
+    with limiter.limit('15/hour', exempt_when=is_trusted_request):
+        resp = post_user_register(data)
+        return UserRegistrationResponse().load(resp)
 
 
 @user_bp.route('/user/get_captcha', methods=['GET'])
@@ -1894,21 +2086,6 @@ def alpha_site():
 
 
 # Miscellaneous
-@misc_bp.route('/modlog', methods=['GET'])  # Get Modlog
-@misc_bp.doc(summary="Get modlog.")
-@misc_bp.arguments(GetModLogRequest, location="query")
-@misc_bp.response(200, GetModLogResponse)
-@misc_bp.alt_response(400, schema=DefaultError)
-@misc_bp.alt_response(429, schema=DefaultError)
-@auth_required_if_private
-def alpha_miscellaneous_modlog(data):
-    if not enable_api():
-        return abort(400, message="alpha api is not enabled")
-    auth = request.headers.get('Authorization')
-    resp = get_modlog(auth, data)
-    return GetModLogResponse().load(resp)
-
-
 # Community - not yet implemented
 # @bp.route('/api/alpha/community', methods=['POST'])                               # (none
 # @bp.route('/api/alpha/community', methods=['PUT'])                                #  of
