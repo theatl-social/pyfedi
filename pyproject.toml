@@ -1,6 +1,6 @@
 [project]
 name = "pyfedi"
-version = "1.9.4+peachpie.20261208"
+version = "1.9.4+peachpie.20261230"
 description = "PieFed - A federated discussion and link aggregation platform"
 readme = "README.md"
 license = { text = "AGPL-3.0" }
