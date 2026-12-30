@@ -39,6 +39,10 @@ permissions:
   checks: write
   pull-requests: write
 
+env:
+  # coverage's default C tracer segfaults (exit 139) on these tests under Linux.
+  COVERAGE_CORE: sysmon
+
 jobs:
   # Unit and Integration Tests
   private-registration-tests:

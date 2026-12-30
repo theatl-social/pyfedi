@@ -73,6 +73,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: startup-validation
 
+    env:
+      # Tasks queued by API tests must not need a Redis server: there is none here.
+      CELERY_BROKER_URL: memory://localhost/
+      RESULT_BACKEND: cache+memory://
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
