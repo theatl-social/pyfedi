@@ -1,0 +1,16 @@
+# Merge into the server's ~/docker-compose.yml under `services:`.
+# .env.watchdog (mode 600, not in git) holds ALERT_WEBHOOK_URL.
+# For email instead, add ALERT_TO and the MAIL_* settings to it.
+  watchdog:
+    image: mikehdev/peachpie-compiled:v1.9.4-peachpie-20261230  # already on the host
+    container_name: pyfed-watchdog
+    restart: unless-stopped
+    entrypoint: ["/app/.venv/bin/python", "/watchdog/watchdog.py"]
+    user: "65534:65534"
+    env_file: .env.watchdog
+    volumes:
+      - ./watchdog:/watchdog:ro
+    networks: [pyfed, external]
+    healthcheck:
+      disable: true  # the image's healthcheck probes a web server this container does not run
+    mem_limit: 128m
