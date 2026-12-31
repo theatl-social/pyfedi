@@ -117,6 +117,7 @@ from app.models import (
     CommunityFlairBlock,
     Role,
     RolePermission,
+    Blocklist,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,25 @@ def render_template(
     )
 
     return resp
+
+
+def mark_site_active():
+    # Record that new content has arrived, so ETags based on site_last_active() change.
+    from app import redis_client
+
+    redis_client.set("site_last_active", str(int(time.time() * 1000)))
+
+
+def site_last_active() -> str:
+    # timestamp of when the most recent post or comment arrived, for use in ETags.
+    from app import redis_client
+
+    value = redis_client.get("site_last_active")
+    if value is None:
+        value = str(int(time.time() * 1000))
+        if not redis_client.set("site_last_active", value, nx=True):
+            value = redis_client.get("site_last_active") or value
+    return value
 
 
 def request_etag_matches(etag):
@@ -351,12 +371,12 @@ def file_get_contents(filename):
 
 # Return saved SQL from app/sql/*
 def sql_file(filename):
-    if '../' in filename:
-        return ''
-    return file_get_contents(f'app/sql/{filename}.sql')
+    if "../" in filename:
+        return ""
+    return file_get_contents(f"app/sql/{filename}.sql")
 
 
-random_chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+random_chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 def gibberish(length: int = 10) -> str:
@@ -375,8 +395,21 @@ def make_cache_key(sort=None, post_id=None, view_filter=None):
 
 
 def is_image_url(url):
-    common_image_extensions = ['.jpg', '.jpeg', '.jxl', '.png', '.gif', '.bmp', '.tiff', '.webp', '.avif', '.svg+xml',
-                               '.svg+xml; charset=utf-8']
+    if url is None or url == "":
+        return False
+    common_image_extensions = [
+        ".jpg",
+        ".jpeg",
+        ".jxl",
+        ".png",
+        ".gif",
+        ".bmp",
+        ".tiff",
+        ".webp",
+        ".avif",
+        ".svg+xml",
+        ".svg+xml; charset=utf-8",
+    ]
     mime_type = mime_type_using_head(url)
     if mime_type:
         mime_type_parts = mime_type.split("/")
@@ -399,6 +432,8 @@ def is_local_image_url(url):
 
 
 def is_video_url(url: str) -> bool:
+    if url is None or url == "":
+        return False
     common_video_extensions = [".mp4", ".webm"]
     parsed_url = urlparse(url)
     path = parsed_url.path.lower()
@@ -498,6 +533,7 @@ allowed_tags = [
     "ruby",
     "rt",
     "rp",
+    "input",
 ]
 
 
@@ -521,6 +557,25 @@ FEED_PATTERN = re.compile(r"(?<![\/])~([a-zA-Z0-9_.-]*)@([a-zA-Z0-9_.-]*)\b")
 
 
 # sanitise HTML using an allow list
+# (expires_at, replacements, compiled pattern)
+_emoji_pattern_cache = (0.0, None, None)
+
+
+def get_emoji_pattern():
+    """Compile the all-emoji pattern once a minute, not on every allowlist_html() call."""
+    global _emoji_pattern_cache
+    expires_at, replacements, pattern = _emoji_pattern_cache
+    if time.monotonic() >= expires_at:
+        replacements = get_emoji_replacements()
+        pattern = (
+            re.compile("|".join(re.escape(k) for k in replacements), re.IGNORECASE)
+            if replacements
+            else None
+        )
+        _emoji_pattern_cache = (time.monotonic() + 60, replacements, pattern)
+    return replacements, pattern
+
+
 def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
     # RUN THE TESTS in tests/test_allowlist_html.py whenever you alter this function, it's fragile and bugs are hard to spot.
     if html is None or html == "":
@@ -608,15 +663,16 @@ def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
     )
 
     # replace :emoji: with images
-    emoji_replacements = get_emoji_replacements() if test_env is False else None
+    emoji_replacements, pattern = (
+        get_emoji_pattern() if test_env is False else (None, None)
+    )
     if emoji_replacements:
-        pattern = re.compile(
-            "|".join(re.escape(k) for k in emoji_replacements), re.IGNORECASE
-        )
         try:
             clean_html = pattern.sub(
-                lambda m: "<img referrerpolicy='no-referrer' width=30 height=30 src='" + emoji_replacements[m.group(0).lower()] + "'>",
-                clean_html
+                lambda m: "<img referrerpolicy='no-referrer' width=30 height=30 src='"
+                + emoji_replacements[m.group(0).lower()]
+                + "'>",
+                clean_html,
             )
         except KeyError:
             pass
@@ -793,7 +849,14 @@ def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
             # Add image-specific attributes for enhanced-images markdown extra
             if tag.name == "img":
                 allowed_attrs.extend(
-                    ["width", "height", "align", "title", "data-enhanced-img"]
+                    [
+                        "width",
+                        "height",
+                        "align",
+                        "title",
+                        "data-enhanced-img",
+                        "referrerpolicy",
+                    ]
                 )
 
             if tag.name == "video":
@@ -811,6 +874,19 @@ def allowlist_html(html: str, a_target="_blank", test_env=False) -> str:
 
             if tag.name == "source":
                 allowed_attrs.extend(["type"])
+
+            if tag.name == "ol":
+                allowed_attrs.extend(["start"])
+
+            if tag.name == "input":
+                allowed_attrs.extend(["type", "checked", "disabled"])
+                # only allow checkboxes (from markdown task lists), strip any other input type
+                if tag.attrs.get("type") != "checkbox":
+                    tag.extract()
+                    continue
+
+            if tag.name in ["th", "td"]:
+                allowed_attrs.extend(["style"])
 
             for attr in list(tag.attrs):
                 if attr not in allowed_attrs:
@@ -919,7 +995,7 @@ def handle_escaped_angle_brackets(text: str) -> str:
     """
 
     placeholder = gibberish(10)
-    
+
     # Step 1: Extract inline and block code, replacing with placeholders
     code_snippets, text = stash_code_md(text, placeholder)
 
@@ -1232,13 +1308,13 @@ def links_with_parens(text: str) -> str:
 def fix_www_links(text: str) -> str:
     """Add https:// to links that start with www."""
 
-    soup = BeautifulSoup(text, 'html.parser')
+    soup = BeautifulSoup(text, "html.parser")
 
     for link in soup.find_all("a"):
         target_url = link.get("href")
         if target_url and target_url.startswith("www."):
             # Add https:// to links that start with www. but don't have a protocol
-            link['href'] = "https://" + target_url
+            link["href"] = "https://" + target_url
 
     return str(soup)
 
@@ -1306,8 +1382,12 @@ def handle_indented_codeblocks(text: str) -> str:
     code_placeholder = gibberish(10)
     code_snippets, text = stash_code_md(text, code_placeholder, ignore_indented=True)
 
+    # Stash lists since nested lists can interfere with indented code blocks
+    list_placeholder = gibberish(10)
+    list_snippets, text = stash_lists(text, list_placeholder)
+
     # Regex to capture groups of lines starting with at least four spaces or a tab (ignoring lines with only a \n)
-    block_regex = re.compile(r'(^(?: {4,}|\t)[^\r\n]*(?:\r?\n|$))+', re.M)
+    block_regex = re.compile(r"(^(?: {4,}|\t)[^\r\n]*(?:\r?\n|$))+", re.M)
 
     def wrap_indented_block(match):
         contents = match.group(0)
@@ -1317,7 +1397,7 @@ def handle_indented_codeblocks(text: str) -> str:
             return contents
 
         # Add attribute so that markdown2 later knows not to format the contents of this html tag
-        output = '<pre><code>'
+        output = "<pre><code>"
 
         # Figure out how much whitespace the first line of the match has - then strip that from the whole match
         firstline = contents.splitlines()[0]
@@ -1346,12 +1426,15 @@ def handle_indented_codeblocks(text: str) -> str:
         output += contents
 
         # Close the html
-        output += '</code></pre>'
+        output += "</code></pre>"
 
         return output
 
     # Do the regex work
     text = re.sub(block_regex, wrap_indented_block, text)
+
+    # Return the lists
+    text = pop_lists(list_snippets, text, list_placeholder)
 
     # Return the footnotes
     text = pop_footnotes(footnote_snippets, text, placeholder)
@@ -1372,7 +1455,6 @@ def markdown_to_html(
     test_env=False,
 ) -> str:
     if markdown_text:
-
         placeholder = gibberish(10)
 
         markdown_text = handle_reddit_spoilers(markdown_text)
@@ -1409,6 +1491,7 @@ def markdown_to_html(
                     "fenced-code-blocks": None,
                     "strike": True,
                     "tg-spoiler": True,
+                    "task_list": True,
                     "link-patterns": [(LINK_PATTERN, r"\1")],
                     "breaks": {"on_backslash": True},
                     "tag-friendly": True,
@@ -1431,6 +1514,7 @@ def markdown_to_html(
                         "tables": True,
                         "strike": True,
                         "tg-spoiler": True,
+                        "task_list": True,
                         "link-patterns": [(LINK_PATTERN, r"\1")],
                         "breaks": {"on_backslash": True},
                         "tag-friendly": True,
@@ -1472,7 +1556,7 @@ def markdown_to_html(
 def piefed_markdown_to_lemmy_markdown(piefed_markdown: str):
     # only difference is newlines for soft breaks.
     re_breaks = re.compile(r"(\S)(\r\n)")
-    lemmy_markdown = re_breaks.sub(r"\1  \2", piefed_markdown)
+    lemmy_markdown = re_breaks.sub(r"\1\2", piefed_markdown)
     return lemmy_markdown
 
 
@@ -1491,11 +1575,18 @@ def html_to_text(html) -> str:
 
 @cache.memoize(timeout=5000)
 def get_emoji_replacements():
-    if filter := get_setting('emoji_filter'):
-        patterns = filter.split('\n')
-        conditions = [~Emoji.url.like(f'%{pattern.strip()}%') for pattern in patterns if pattern.strip()]
+    if filter := get_setting("emoji_filter"):
+        patterns = filter.split("\n")
+        conditions = [
+            ~Emoji.url.like(f"%{pattern.strip()}%")
+            for pattern in patterns
+            if pattern.strip()
+        ]
         if conditions:
-            return {e.token: e.url for e in db.session.query(Emoji).filter(and_(*conditions))}
+            return {
+                e.token: e.url
+                for e in db.session.query(Emoji).filter(and_(*conditions))
+            }
         else:
             return {e.token: e.url for e in db.session.query(Emoji)}
     else:
@@ -1576,25 +1667,30 @@ def microblog_content_to_title(html: str) -> Tuple[str, str]:
 
 
 def first_paragraph(html):
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = BeautifulSoup(html, "html.parser")
 
     # Get all <p> tags, but ignore any that are inside a <details> tag (spoiler block)
-    paragraphs = [paragraph for paragraph in soup.find_all('p')
-                      if not paragraph.find_parent('details')]
+    paragraphs = [
+        paragraph
+        for paragraph in soup.find_all("p")
+        if not paragraph.find_parent("details")
+    ]
 
     if paragraphs:
         first_para = paragraphs[0]
-        if first_para.text.strip() == 'Summary' or \
-                first_para.text.strip() == '*Summary*' or \
-                first_para.text.strip() == 'Comments' or \
-                first_para.text.lower().startswith('cross-posted from:'):
+        if (
+            first_para.text.strip() == "Summary"
+            or first_para.text.strip() == "*Summary*"
+            or first_para.text.strip() == "Comments"
+            or first_para.text.lower().startswith("cross-posted from:")
+        ):
             if len(paragraphs) > 1:
                 second_paragraph = paragraphs[1]
                 # SP-036: .text decodes entities, so escape it again -- teasers render this |safe
-                return f'<p>{escape(second_paragraph.text)}</p>'
-        return allowlist_html(f'<p>{first_para.text}</p>')
+                return f"<p>{escape(second_paragraph.text)}</p>"
+        return allowlist_html(f"<p>{first_para.text}</p>")
     else:
-        return ''
+        return ""
 
 
 def community_link_to_href(link: str, server_name_override: str | None = None) -> str:
@@ -1709,7 +1805,9 @@ def stash_code_html(text: str, placeholder: str) -> tuple[list, str]:
     return (code_snippets, text)
 
 
-def stash_code_md(text: str, placeholder: str, ignore_indented: bool = False) -> tuple[list, str]:
+def stash_code_md(
+    text: str, placeholder: str, ignore_indented: bool = False
+) -> tuple[list, str]:
     code_snippets = []
 
     def store_code(match):
@@ -1717,14 +1815,14 @@ def stash_code_md(text: str, placeholder: str, ignore_indented: bool = False) ->
         return f"{placeholder}{len(code_snippets) - 1}$"
 
     # Fenced code blocks (```...```)
-    fenced_regex = re.compile(r'^```[^\n]*\n([\s\S]*?)^```[ \t]*$', re.M)
+    fenced_regex = re.compile(r"^```[^\n]*\n([\s\S]*?)^```[ \t]*$", re.M)
     text = re.sub(fenced_regex, store_code, text)
 
     if not ignore_indented:
         # Indented code blocks
-        text_regex = re.compile(r'(^(?: {4,}|\t)[^\r\n]*(?:\r?\n|$))+', re.M)
+        text_regex = re.compile(r"(^(?: {4,}|\t)[^\r\n]*(?:\r?\n|$))+", re.M)
         text = re.sub(text_regex, store_code, text)
-    
+
     # Inline code (`...`)
     text = re.sub(r"`[^`\n]+`", store_code, text)
 
@@ -1746,7 +1844,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
     lines = text.splitlines(keepends=True)
 
     # Regex to catch the beginning of a footnote annotation
-    footnote_beginning = re.compile(r'^\[\^.*\]:', re.M)
+    footnote_beginning = re.compile(r"^\[\^.*\]:", re.M)
 
     # Initialize stuff
     footnote_snippets = []
@@ -1763,7 +1861,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
     def get_placeholder(temp_footnote, len_snippets):
         footnote_text = "".join(temp_footnote)
         placeholder_text = f"{placeholder}{len_snippets}$"
-        
+
         return [footnote_text, placeholder_text]
 
     # Iterate through lines, handling the different cases
@@ -1774,7 +1872,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
             if temp_footnote:
                 # The previous line was part of another footnote, stash that one before beginning the new one
                 footnote_info = get_placeholder(temp_footnote, len(footnote_snippets))
-                
+
                 footnote_snippets.append(footnote_info[0])
                 output_lines.append(footnote_info[1] + "\n")
 
@@ -1786,7 +1884,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
                 # Stashed footnote, clear these placeholders
                 temp_footnote = []
                 candidate_lines = []
-            
+
             # Start preserving the new footnote
             temp_footnote = [line]
 
@@ -1795,7 +1893,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
             if temp_footnote:
                 # There is an ongoing footnote, stash it
                 footnote_info = get_placeholder(temp_footnote, len(footnote_snippets))
-                
+
                 footnote_snippets.append(footnote_info[0])
                 output_lines.append(footnote_info[1] + "\n")
 
@@ -1803,7 +1901,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
                 if candidate_lines:
                     for candidate_line in candidate_lines:
                         output_lines.append(candidate_line)
-                
+
                 # Stashed footnote, clear these placeholders
                 temp_footnote = []
                 candidate_line = ""
@@ -1812,7 +1910,9 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
             # Previous line was not part of a footnote and this line doesn't start one
             output_lines.append(line)
 
-        elif temp_footnote and not any(line.startswith(prefix) for prefix in footnote_continuations):
+        elif temp_footnote and not any(
+            line.startswith(prefix) for prefix in footnote_continuations
+        ):
             # There is an ongoing footnote, but this line isn't part of one. Stash the footnote and append the lines
             footnote_info = get_placeholder(temp_footnote, len(footnote_snippets))
 
@@ -1831,9 +1931,11 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
             # Append the current line that isn't part of a footnote
             output_lines.append(line)
 
-        elif temp_footnote and any(line.startswith(prefix) for prefix in footnote_continuations):
+        elif temp_footnote and any(
+            line.startswith(prefix) for prefix in footnote_continuations
+        ):
             # This line potentially continues the ongoing footnote
-            
+
             # If it is just a line of whitespace, keep it provisionally before adding it to the footnote
             if line.isspace():
                 candidate_lines.append(line)
@@ -1844,7 +1946,7 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
             if candidate_lines:
                 for candidate_line in candidate_lines:
                     temp_footnote.append(candidate_line)
-            
+
             # Then, add the non-whitespace line
             temp_footnote.append(line)
 
@@ -1854,9 +1956,86 @@ def stash_footnotes(text: str, placeholder: str) -> tuple[list, str]:
     return (footnote_snippets, text)
 
 
-def pop_footnotes(footnote_snippets: list, text:str, placeholder: str) -> str:
+def pop_footnotes(footnote_snippets: list, text: str, placeholder: str) -> str:
     for i, footnote in enumerate(footnote_snippets):
         text = text.replace(f"{placeholder}{i}$", footnote)
+
+    return text
+
+
+def stash_lists(text: str, placeholder: str) -> tuple[list, str]:
+    """
+    Stash numbered or bulleted lists so they don't interfere with indented code blocks.
+    """
+
+    lines = text.splitlines(keepends=True)
+
+    # Regex to catch the beginning of a list
+    any_level_list = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+    first_level_list = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+    # Initialize some stuff
+    list_snippets = []
+    output_lines = []
+    line_index = 0
+
+    # Loop through lines
+    while line_index < len(lines):
+        if not first_level_list.match(lines[line_index]):
+            # This is a line that does not match the beginning of a list, don't need a placeholder for it
+            output_lines.append(lines[line_index])
+
+            # Iterate the counter and proceed to the next loop
+            line_index += 1
+            continue
+
+        # Getting here means that this line is the start of a new list
+        list_start = line_index
+
+        # Start looking at the following lines to see if they continue the list or not
+        line_index += 1
+        while line_index < len(lines):
+            line = lines[line_index]
+            if any_level_list.match(line) or line.startswith(("    ", "\t")):
+                # This line continues the list, either as another item or as indented content.
+                line_index += 1
+            elif line.isspace():
+                # Keep blank lines only if followed by indented content in this list item.
+                blank_line_start = line_index
+                while line_index < len(lines) and lines[line_index].isspace():
+                    # Looping through blank lines
+                    line_index += 1
+
+                # This conditional is kind of complex, but basically tries to include any line that is part of a list or
+                # is indented under a list item as part of the stashed list
+                if line_index < len(lines) and (
+                    any_level_list.match(lines[line_index])
+                    or lines[line_index].startswith(("    ", "\t"))
+                ):
+                    line_index += 1
+                else:
+                    # Here we realized that below the blank line is not continuing the list, so just go back to the
+                    # blank line and stash
+                    line_index = blank_line_start
+                    break
+            else:
+                # Getting here means we have reached the end of a stashable section
+                break
+
+        # Getting here means that the list has ended, stash it
+        list_snippets.append("".join(lines[list_start:line_index]))
+
+        # Insert the placeholder text to the output text
+        output_lines.append(f"{placeholder}{len(list_snippets) - 1}$\n")
+
+    text = "".join(output_lines)
+
+    return (list_snippets, text)
+
+
+def pop_lists(list_snippets: list, text: str, placeholder: str) -> str:
+    for i, list_snippet in enumerate(list_snippets):
+        text = text.replace(f"{placeholder}{i}$", list_snippet)
 
     return text
 
@@ -2019,6 +2198,13 @@ def feed_membership(user: User, feed: Feed) -> int:
     return feed.subscribed(user.id)
 
 
+@cache.memoize(timeout=10)
+def blocklist_membership(user: User, blocklist: Blocklist) -> int:
+    if blocklist is None:
+        return False
+    return blocklist.subscribed(user.id)
+
+
 @cache.memoize(timeout=86400)
 def communities_banned_from(user_id: int) -> List[int]:
     if user_id == 0:
@@ -2092,7 +2278,9 @@ def blocked_users(user_id) -> List[int]:
     if user_id == 0:
         return []
     blocks = db.session.query(UserBlock).filter_by(blocker_id=user_id)
-    return [block.blocked_id for block in blocks]
+    return sorted(
+        [block.blocked_id for block in blocks]
+    )  # sorted so that in_sorted_list can be used
 
 
 @cache.memoize(timeout=86400)
@@ -2281,17 +2469,16 @@ def auth_required_if_private(func):
             return func(*args, **kwargs)
 
         # Make sure header is present
-        auth = request.headers.get('Authorization')
+        auth = request.headers.get("Authorization")
         if not auth:
             raise Exception("instance_is_private")
 
         # Make sure credentials valid - raises an exeption if it doesn't validate
         _ = authorise_api_user(auth)
-        
+
         return func(*args, **kwargs)
 
     return decorated_view
-
 
 
 def permission_required(permission):
@@ -2545,7 +2732,14 @@ def guess_mime_type(file_path: str) -> str:
 
 
 def can_downvote(user, community: Community, communities_banned_from_list=None) -> bool:
-    if user is None or community is None or user.banned or user.bot or user.bot_override or user.ban_votes:
+    if (
+        user is None
+        or community is None
+        or user.banned
+        or user.bot
+        or user.bot_override
+        or user.ban_votes
+    ):
         return False
 
     try:
@@ -2586,7 +2780,14 @@ def can_downvote(user, community: Community, communities_banned_from_list=None) 
 
 
 def can_upvote(user, community: Community, communities_banned_from_list=None) -> bool:
-    if user is None or community is None or user.banned or user.bot or user.bot_override or user.ban_votes:
+    if (
+        user is None
+        or community is None
+        or user.banned
+        or user.bot
+        or user.bot_override
+        or user.ban_votes
+    ):
         return False
 
     if communities_banned_from_list is not None:
@@ -2635,7 +2836,11 @@ def can_create_post(user, content: Community) -> bool:
 
     if content.restricted_to_mods:
         from app.models import RssFeed
-        return bool(user.is_rss_bot() and RssFeed.query.filter_by(community_id=content.id).first())
+
+        return bool(
+            user.is_rss_bot()
+            and RssFeed.query.filter_by(community_id=content.id).first()
+        )
 
     return True
 
@@ -3793,22 +3998,24 @@ def add_to_modlog(
     post_id = post.id if post else None
     reply_id = reply.id if reply else None
     reason = shorten_string(reason, 512)
-    db.session.add(
-        ModLog(
-            user_id=actor.id,
-            type=action_type,
-            action=action,
-            target_user_id=target_user_id,
-            community_id=community_id,
-            post_id=post_id,
-            reply_id=reply_id,
-            reason=reason,
-            link=link,
-            link_text=link_text,
-            public=get_setting("public_modlog", False),
-        )
+    modlog_item = ModLog(
+        user_id=actor.id,
+        type=action_type,
+        action=action,
+        target_user_id=target_user_id,
+        community_id=community_id,
+        post_id=post_id,
+        reply_id=reply_id,
+        reason=reason,
+        link=link,
+        link_text=link_text,
+        public=get_setting("public_modlog", False),
     )
+    db.session.add(modlog_item)
     db.session.commit()
+
+    # Fire hook for plugin, after commit so that it has an id field
+    plugins.fire_hook("new_modlog_item", data=modlog_item)
 
 
 def authorise_api_user(auth, return_type=None, id_match=None) -> User | dict | int:
@@ -3846,14 +4053,14 @@ def authorise_api_user(auth, return_type=None, id_match=None) -> User | dict | i
             return user
         elif return_type and return_type == "dict":
             user_ban_community_ids = communities_banned_from(user_id)
-            followed_community_ids = list(
+            followed_community_ids = sorted(
                 db.session.execute(
                     text(
                         'SELECT community_id FROM "community_member" WHERE user_id = :user_id'
                     ),
                     {"user_id": user_id},
                 ).scalars()
-            )
+            )  # sorted so that in_sorted_list can be used
             bookmarked_reply_ids = list(
                 db.session.execute(
                     text(
@@ -4070,10 +4277,10 @@ def create_captcha(length=4):
         code += str(random.choice(["2", "3", "4", "5", "6", "8", "9"]))
 
     imagedata = ImageCaptcha().generate(code)
-    image = "data:image/jpeg;base64," + base64.encodebytes(imagedata.read()).decode()
+    image = "data:image/jpeg;base64," + base64.b64encode(imagedata.read()).decode()
 
     audiodata = AudioCaptcha().generate(code)
-    audio = "data:audio/wav;base64," + base64.encodebytes(audiodata).decode()
+    audio = "data:audio/wav;base64," + base64.b64encode(audiodata).decode()
 
     uuid = os.urandom(12).hex()
 
@@ -4457,8 +4664,15 @@ def get_deduped_post_ids(
     return post_ids
 
 
-def post_ids_to_models(post_ids: List[int], sort: str):
+def post_ids_to_models(
+    post_ids: List[int], sort: str, segregate_instance_stickies: bool = False
+):
     posts = Post.query.filter(Post.id.in_([p for p in post_ids]))
+
+    # Put instance stickies at top if set
+    if segregate_instance_stickies:
+        posts = posts.order_by(desc(Post.instance_sticky))
+
     # Final sorting
     if sort == "" or sort == "hot":
         posts = posts.order_by(desc(Post.ranking)).order_by(desc(Post.posted_at))
@@ -4923,7 +5137,11 @@ def possible_communities():
     which_community = {}
     favorites = favorite_communities(current_user.get_id())
     if len(favorites):
-        favorites = Community.query.filter(Community.id.in_(favorites)).order_by(Community.title).all()
+        favorites = (
+            Community.query.filter(Community.id.in_(favorites))
+            .order_by(Community.title)
+            .all()
+        )
     joined = joined_communities(current_user.get_id())
     moderating = moderating_communities(current_user.get_id())
     comms = []
@@ -4933,7 +5151,7 @@ def possible_communities():
             comms.append((c.id, c.display_name()))
             already_added.add(c.id)
     if len(comms) > 0:
-        which_community['Favorites'] = comms
+        which_community["Favorites"] = comms
     comms = []
     for c in moderating:
         if c.id not in already_added:
@@ -6014,17 +6232,19 @@ def sanitize_svg_bytes(svg_bytes: bytes) -> bytes:
 
     max_svg_size = 10 * 1024 * 1024  # 10 MB
     if len(svg_bytes) > max_svg_size:
-        raise ValueError(f"SVG file too large: {len(svg_bytes)} bytes (max {max_svg_size})")
+        raise ValueError(
+            f"SVG file too large: {len(svg_bytes)} bytes (max {max_svg_size})"
+        )
 
     # Strip all XML declarations (<!...) to prevent XXE/billion laughs attacks
-    svg_bytes = re.sub(rb'<\!.*?>', rb'', svg_bytes, flags=re.DOTALL)
+    svg_bytes = re.sub(rb"<\!.*?>", rb"", svg_bytes, flags=re.DOTALL)
 
     # Strip all XML processing instructions (<?...?>) as they can also be attack vectors
-    svg_bytes = re.sub(rb'<\?.*?\?>', rb'', svg_bytes, flags=re.DOTALL)
+    svg_bytes = re.sub(rb"<\?.*?\?>", rb"", svg_bytes, flags=re.DOTALL)
 
     # Additional cleanup
-    svg_bytes = re.sub(rb'\[>', rb'', svg_bytes)
-    svg_bytes = re.sub(rb'\]>', rb'', svg_bytes)
+    svg_bytes = re.sub(rb"\[>", rb"", svg_bytes)
+    svg_bytes = re.sub(rb"\]>", rb"", svg_bytes)
 
     # Allow common image MIME types in data URLs
     keep_data_url_mime_types = {
@@ -6059,8 +6279,7 @@ def requestor_domain():
 
 
 EMAIL_RE = re.compile(
-    r'^[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+@'
-    r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$'
+    r"^[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+@" r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
 
 
@@ -6123,10 +6342,12 @@ def make_gallery_thumbnail(images, size=600):
     if count > 4:
         draw = ImageDraw.Draw(result, "RGBA")
 
-        count_font = ImageFont.truetype("app/static/fonts/inter/InterVariable.ttf", size // 5)
+        count_font = ImageFont.truetype(
+            "app/static/fonts/inter/InterVariable.ttf", size // 5
+        )
 
         hidden_count = count - 4
-        text = '+' + str(hidden_count)
+        text = "+" + str(hidden_count)
 
         bbox = draw.textbbox((0, 0), text, font=count_font)
         text_width = bbox[2] - bbox[0]
@@ -6166,14 +6387,16 @@ def make_gallery_thumbnail(images, size=600):
 
 
 def roles_with(permission):
-    roles = Role.query.join(RolePermission, Role.id == RolePermission.role_id).\
-        filter(RolePermission.permission == permission).\
-        order_by(Role.weight)
-    return ', '.join([role.name for role in roles.all()])
+    roles = (
+        Role.query.join(RolePermission, Role.id == RolePermission.role_id)
+        .filter(RolePermission.permission == permission)
+        .order_by(Role.weight)
+    )
+    return ", ".join([role.name for role in roles.all()])
 
 
 def calculate_rss_cache_timeout(posts):
-    """ Calculate cache timeout based on average time between posts. Used for RSS feeds. """
+    """Calculate cache timeout based on average time between posts. Used for RSS feeds."""
 
     if not posts:
         return 3600
@@ -6189,7 +6412,7 @@ def calculate_rss_cache_timeout(posts):
 
     total_seconds = 0
     for i in range(1, len(timestamps)):
-        delta = timestamps[i] - timestamps[i-1]
+        delta = timestamps[i] - timestamps[i - 1]
         total_seconds += delta.total_seconds()
 
     average_seconds = total_seconds / (len(timestamps) - 1)
@@ -6199,7 +6422,44 @@ def calculate_rss_cache_timeout(posts):
 
 
 def months_since(dt: datetime):
-    """ How many months have passed since dt """
-
+    """How many months have passed since dt"""
     now = datetime.now()
     return (now.year - dt.year) * 12 + now.month - dt.month
+
+
+# Types on activitypub objects are strings, 99.9% of the time but theoretically they can be lists of strings,
+# see https://www.w3.org/TR/activitystreams-vocabulary/#dfn-type
+# Usage: activity_is_type(activity, 'Group') or activity_is_type(activity, ['Page', 'Note']) if checking for multiple types.
+def activity_is_type(obj: dict, type_to_find: str | list | tuple | set) -> bool:
+    obj_type = obj.get("type")
+
+    # when obj['type'] is a string (most common case)
+    if isinstance(obj_type, str):
+        if isinstance(type_to_find, str):
+            return obj_type == type_to_find
+        elif isinstance(type_to_find, (list, tuple, set)):
+            return obj_type in type_to_find
+
+    # when it's a list
+    elif isinstance(obj_type, (list, tuple, set)):
+        if isinstance(type_to_find, str):
+            return type_to_find in obj_type
+        elif isinstance(type_to_find, (list, tuple, set)):
+            return bool(
+                set(obj_type) & set(type_to_find)
+            )  # never turn down a chance to use set intersection, it makes you look brainy
+
+    return False
+
+
+def get_notable_accounts():
+    def username(url):
+        parts = url.strip().split("/u/")
+        return parts[-1].lower()
+
+    try:
+        return sorted(
+            [username(url) for url in file_get_contents("notable.txt").split("\n")]
+        )
+    except:
+        return []

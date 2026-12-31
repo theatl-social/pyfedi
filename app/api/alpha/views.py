@@ -11,45 +11,15 @@ from sqlalchemy.orm.exc import NoResultFound, DetachedInstanceError
 from app import cache, db
 from app.activitypub.util import active_month
 from app.constants import *
-from app.models import (
-    ChatMessage,
-    Community,
-    Language,
-    Instance,
-    Post,
-    PostReply,
-    User,
-    AllowedInstances,
-    BannedInstances,
-    utcnow,
-    Site,
-    Feed,
-    FeedItem,
-    Topic,
-    CommunityFlair,
-    UserNote,
-    Poll,
-    Event,
-    PollChoice,
-    Conversation,
-    Report,
-    NotificationSubscription,
-)
+from app.models import ChatMessage, Community, Language, Instance, Post, PostReply, User, \
+    AllowedInstances, BannedInstances, utcnow, Site, Feed, FeedItem, Topic, CommunityFlair, \
+    UserNote, Poll, Event, PollChoice, Conversation, Report, NotificationSubscription, Blocklist, BlocklistItem, \
+    Domain, Filter
 from app.post.util import tags_to_string, flair_to_string
-from app.utils import (
-    blocked_communities,
-    blocked_or_banned_instances,
-    blocked_users,
-    communities_banned_from,
-    get_setting,
-    num_topics,
-    moderating_communities_ids,
-    moderating_communities,
-    joined_communities,
-    moderating_communities_ids_all_users,
-    community_membership_private,
-    months_since,
-)
+from app.utils import blocked_communities, blocked_or_banned_instances, blocked_users, communities_banned_from, \
+    get_setting, \
+    num_topics, moderating_communities_ids, moderating_communities, joined_communities, \
+    moderating_communities_ids_all_users, community_membership_private, months_since, in_sorted_list
 from app.shared.community import get_comm_flair_list
 from app.shared.post import get_post_flair_list
 
@@ -892,37 +862,22 @@ def community_view(
 
     # Variant 1 - models/community/community.dart
     if variant == 1:
-        include = [
-            "id",
-            "name",
-            "title",
-            "banned",
-            "nsfw",
-            "restricted_to_mods",
-            "question_answer",
-            "ai_generated",
-        ]
-        v1 = {
-            column.name: getattr(community, column.name)
-            for column in community.__table__.columns
-            if column.name in include
-        }
-        v1.update(
-            {
-                "published": community.created_at.isoformat(timespec="microseconds")
-                + "Z",
-                "updated": community.created_at.isoformat(timespec="microseconds")
-                + "Z",
-                "deleted": community.banned,
-                "removed": False,
-                "actor_id": community.public_url(),
-                "local": community.is_local(),
-                "hidden": community.private,
-                "instance_id": community.instance_id if community.instance_id else 1,
-                "ap_domain": community.ap_domain,
-                "ai_generated": bool(v1["ai_generated"]),
-            }
-        )
+        include = ['id', 'name', 'title', 'banned', 'nsfw', 'restricted_to_mods', 'question_answer', 'ai_generated']
+        v1 = {column.name: getattr(community, column.name) for column in community.__table__.columns if
+              column.name in include}
+        v1.update({'published': community.created_at.isoformat(timespec="microseconds") + 'Z',
+                   'updated': community.created_at.isoformat(timespec="microseconds") + 'Z',
+                   'deleted': community.banned,
+                   'removed': False,
+                   'actor_id': community.public_url(),
+                   'local': community.is_local(),
+                   'hidden': community.private,
+                   'instance_id': community.instance_id if community.instance_id else 1,
+                   'ap_domain': community.ap_domain,
+                   'ai_generated': bool(v1['ai_generated']),
+                   'downvote_accept_mode': community.downvote_accept_mode
+                   })
+
         if community.description and not stub:
             v1["description"] = community.description
         if not stub:
@@ -1254,9 +1209,7 @@ def reply_view(
         if is_creator_blocked is not None:
             creator_blocked = is_creator_blocked
         else:
-            creator_blocked = (
-                reply.user_id in blocked_users(user_id) if user_id else False
-            )
+            creator_blocked = in_sorted_list(blocked_users(user_id), reply.user_id) if user_id else False
 
         if vote_effect is not None:
             my_vote = vote_effect
@@ -1386,13 +1339,9 @@ def reply_report_view(report, reply_id, user_id, variant=1) -> dict:
     # /comment/report api endpoint
     # similar to a reply_view in many ways, except that the 'creator' is the report creator,
     # not the reported comment's creator.
-    is_creator_blocked = report.reporter_id in blocked_users(user_id)
-    is_creator_banned_from_community = (
-        report.suspect_community_id in communities_banned_from(report.reporter_id)
-    )
-    is_creator_moderator = report.suspect_community_id in moderating_communities_ids(
-        report.reporter_id
-    )
+    is_creator_blocked = in_sorted_list(blocked_users(user_id), report.reporter_id)
+    is_creator_banned_from_community = report.suspect_community_id in communities_banned_from(report.reporter_id)
+    is_creator_moderator = report.suspect_community_id in moderating_communities_ids(report.reporter_id)
     is_creator_admin = report.reporter_id in g.admin_ids
     report_json = reply_view(
         reply=reply_id,
@@ -1582,6 +1531,17 @@ def feed_view(
         else:
             v1["activity_alert"] = False
 
+        if user_id:
+            existing_notification = NotificationSubscription.query.filter(
+                NotificationSubscription.entity_id == feed.id,
+                NotificationSubscription.user_id == user_id,
+                NotificationSubscription.type == NOTIF_FEED).first()
+
+            v1["activity_alert"] = bool(existing_notification)
+
+        else:
+            v1["activity_alert"] = False
+
         v1['communities'] = []
         if include_communities:
             for community in (
@@ -1628,6 +1588,37 @@ def feed_view(
 
         v2["feed"]["children"] = []
         return v2
+
+
+def blocklist_view(blocklist: Blocklist | int, user_id, subscribed: list, include_blocked: bool) -> dict:
+    if isinstance(blocklist, int):
+        blocklist = Blocklist.query.get(blocklist)
+        if blocklist is None:
+            raise Exception('blocklist_not_found')
+
+    v1 = {
+        'id': blocklist.id,
+        'actor_id': blocklist.public_url(),
+        'ap_domain': blocklist.ap_domain,
+        'name': blocklist.machine_name,
+        'title': blocklist.title,
+        'description': blocklist.description,
+        'description_html': blocklist.description_html,
+        'user_id': blocklist.user_id,
+        'owner': user_id is not None and user_id == blocklist.user_id,
+        'subscribed': blocklist.id in subscribed,
+        'local': blocklist.is_local(),
+        'subscriptions_count': blocklist.subscriptions_count or 0,
+        'blocked_count': blocklist.num_blocked or 0,
+        'published': blocklist.created_at.isoformat(timespec="microseconds") + 'Z',
+        'updated': blocklist.last_edit.isoformat(timespec="microseconds") + 'Z',
+        'blocked': []
+    }
+    if include_blocked:
+        for user in User.query.join(BlocklistItem, BlocklistItem.user_id == User.id).\
+                filter(BlocklistItem.blocklist_id == blocklist.id).order_by(User.user_name):
+            v1['blocked'].append(user_view(user, variant=1, stub=True))
+    return v1
 
 
 def private_message_view(cm: ChatMessage, variant, report=None) -> dict:
@@ -1808,47 +1799,71 @@ def topic_view(topic: Topic | int, variant: int, communities_moderating, banned_
         else:
             v1["activity_alert"] = False
 
+        if user_id:
+            existing_notification = NotificationSubscription.query.filter(NotificationSubscription.entity_id == topic.id,
+                                                                          NotificationSubscription.user_id == user_id,
+                                                                          NotificationSubscription.type == NOTIF_TOPIC).first()
+
+            v1["activity_alert"] = bool(existing_notification)
+
+        else:
+            v1["activity_alert"] = False
+
         return v1
 
 
 def site_view(user) -> dict:
-    logo = g.site.logo if g.site.logo else "/static/images/piefed_logo_icon_t_75.png"
+    site: Site = Site.query.get(1)
+    logo = site.logo if site.logo else '/static/images/piefed_logo_icon_t_75.png'
 
-    site = {
-        "enable_downvotes": g.site.enable_downvotes,
+    site_response = {
+        "enable_downvotes": site.enable_downvotes,
         "icon": f"{current_app.config['SERVER_URL']}{logo}",
-        "registration_mode": g.site.registration_mode,
-        "name": g.site.name,
+        "registration_mode": site.registration_mode,
+        "name": site.name,
         "actor_id": f"{current_app.config['SERVER_URL']}/",
         "user_count": users_total(),
         "all_languages": [],
     }
 
-    if g.site.sidebar and g.site.sidebar_html:
-        if g.site.sidebar == g.site.sidebar_html:
-            site["sidebar"] = g.site.sidebar_html
+    if site.sidebar and site.sidebar_html:
+        if site.sidebar == site.sidebar_html:
+            site_response['sidebar'] = site.sidebar_html
         else:
-            site["sidebar_md"] = g.site.sidebar
-            site["sidebar"] = g.site.sidebar_html
-    elif g.site.sidebar:
-        site["sidebar"] = g.site.sidebar
-
-    announcement = get_setting("announcement")
+            site_response['sidebar_md'] = site.sidebar
+            site_response['sidebar'] = site.sidebar_html
+    elif site.sidebar:
+        site_response['sidebar'] = site.sidebar
+    
+    announcement = get_setting('announcement')
     if announcement:
-        site["announcement_md"] = announcement
-
-    announcement_html = get_setting("announcement_html")
+        site_response['announcement_md'] = announcement
+    
+    announcement_html = get_setting('announcement_html')
     if announcement_html:
-        site["announcement"] = announcement_html
-
-    if g.site.description:
-        site["description"] = g.site.description
+        site_response['announcement'] = announcement_html
+    
+    if site.description:
+        site_response['description'] = site.description
     for language in Language.query.all():
-        site["all_languages"].append(
-            {"id": language.id, "code": language.code, "name": language.name}
-        )
+        site_response["all_languages"].append({
+            "id": language.id,
+            "code": language.code,
+            "name": language.name
+        })
 
-    v1 = {"version": current_app.config["VERSION"], "admins": [], "site": site}
+    site_response["captcha_enabled"] = get_setting('captcha_enabled', False)
+
+    site_response["require_email_verification"] = get_setting('email_verification', True)
+
+    if site.registration_mode == "RequireApplication":
+        site_response["application_question"] = site.application_question
+
+    v1 = {
+        "version": current_app.config['VERSION'],
+        "admins": [],
+        "site": site_response
+    }
     for admin in Site.admins():
         v1["admins"].append(user_view(user=admin, variant=2))
     if user:
@@ -1858,21 +1873,14 @@ def site_view(user) -> dict:
 
 
 def site_instance_chooser_view():
-    logo = g.site.logo if g.site.logo else "/static/images/piefed_logo_icon_t_75.png"
-    language = Language.query.get(g.site.language_id)
-    defed_list = (
-        BannedInstances.query.filter(
-            or_(
-                BannedInstances.domain == "hexbear.net",
-                BannedInstances.domain == "lemmygrad.ml",
-                BannedInstances.domain == "hilariouschaos.com",
-                BannedInstances.domain == "gregtech.eu",
-                BannedInstances.domain == "lemmy.ml",
-            )
-        )
-        .order_by(BannedInstances.domain)
-        .all()
-    )
+    site: Site = Site.query.get(1)
+    logo = site.logo if site.logo else '/static/images/piefed_logo_icon_t_75.png'
+    language = Language.query.get(site.language_id)
+    defed_list = BannedInstances.query.filter(or_(BannedInstances.domain == 'hexbear.net',
+                                                  BannedInstances.domain == 'lemmygrad.ml',
+                                                  BannedInstances.domain == 'hilariouschaos.com',
+                                                  BannedInstances.domain == 'gregtech.eu',
+                                                  BannedInstances.domain == 'lemmy.ml')).order_by(BannedInstances.domain).all()
     trusted_list = Instance.query.filter(Instance.trusted).all()
     maturity = 0
     if get_setting("financial_stability", False):
@@ -1897,23 +1905,23 @@ def site_instance_chooser_view():
             "code": language.code,
             "name": language.name
         },
-        'nsfw': g.site.enable_nsfw,
+        'nsfw': site.enable_nsfw,
         'newbie_friendly': num_topics() >= 3,
-        'name': g.site.name,
+        'name': site.name,
         'elevator_pitch': get_setting('elevator_pitch', ''),
-        'description': g.site.description or '',
-        'about': g.site.about_html or '',
-        'sidebar': g.site.sidebar_html or '',
+        'description': site.description or '',
+        'about': site.about_html or '',
+        'sidebar': site.sidebar_html or '',
         'logo_url': f"{current_app.config['SERVER_URL']}{logo}",
         'maturity': maturity,
         'mau': active_month(),
-        'can_make_communities': not g.site.community_creation_admin_only,
+        'can_make_communities': not site.community_creation_admin_only,
         'defederation': list(set([instance.domain for instance in defed_list])),
         'trusts': list(set([instance.domain for instance in trusted_list])),
-        'tos_url': g.site.tos_url or '',
-        'registration_mode': g.site.registration_mode,
+        'tos_url': site.tos_url or '',
+        'registration_mode': site.registration_mode,
         'software': 'piefed',
-        'monthsmonitored': months_since(g.site.created_at)
+        'monthsmonitored': months_since(site.created_at)
     }
     return result
 
@@ -2103,3 +2111,49 @@ def captcha_view(captcha) -> dict:
     v1["uuid"] = captcha["uuid"]
 
     return v1
+
+
+def domain_view(domain: Domain | int, variant: int, user_id: int | None = None) -> dict:
+    if isinstance(domain, int):
+        domain = Domain.query.get(domain)
+    if user_id:
+        user = User.query.get(user_id)
+
+    if variant == 1:
+        v1 = dict()
+        v1["id"] = domain.id
+        v1["name"] = domain.name
+        v1["post_count"] = domain.post_count
+        v1["banned"] = domain.banned
+
+        if domain.post_warning:
+            v1["post_warning"] = domain.post_warning
+
+        if user_id:
+            v1["blocked"] = domain.blocked_by(user=user)
+        else:
+            v1["blocked"] = False
+
+        return v1
+
+
+def filter_view(filter: Filter | int, variant: int) -> dict:
+    if isinstance(filter, int):
+        filter = Filter.query.get(filter)
+
+    if variant == 1:
+        v1 = dict()
+        v1["id"] = filter.id
+        v1["title"] = filter.title
+        v1["filter_home"] = filter.filter_home
+        v1["filter_posts"] = filter.filter_posts
+        v1["filter_replies"] = filter.filter_replies
+        v1["expire_after"] = str(filter.expire_after) if filter.expire_after else None
+        v1["keywords"] = filter.keywords
+
+        if filter.hide_type == 0:
+            v1["hide_type"] = "Transparent"
+        else:
+            v1["hide_type"] = "Hide"
+
+        return v1

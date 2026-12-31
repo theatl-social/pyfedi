@@ -6,7 +6,7 @@ from sqlalchemy import desc, or_, text
 from app import db
 from app.chat import bp
 from app.chat.forms import AddReply, ReportConversationForm
-from app.chat.util import send_message
+from app.chat.util import send_message, pm_warnings
 from app.constants import NOTIF_REPORT, SRC_WEB, REPORT_TYPE_MESSAGE
 from app.models import (
     Site,
@@ -110,19 +110,13 @@ def chat_home(conversation_id=None):
             ).count()
             db.session.commit()
 
-            return render_template(
-                "chat/conversation.html",
-                title=_(
-                    "Chat with %(name)s",
-                    name=conversation.member_names(current_user.id),
-                ),
-                conversations=conversations,
-                messages=messages,
-                form=form,
-                alone=alone,
-                current_conversation=conversation_id,
-                conversation=conversation,
-            )
+            for warning in pm_warnings(current_user, conversation.members):
+                flash(warning, 'warning')
+
+            return render_template('chat/conversation.html',
+                                   title=_('Chat with %(name)s', name=conversation.member_names(current_user.id)),
+                                   conversations=conversations, messages=messages, form=form, alone=alone,
+                                   current_conversation=conversation_id, conversation=conversation)
 
 
 @bp.route("/chat/<int:to>/new", methods=["GET", "POST"])
@@ -166,14 +160,12 @@ def new_message(to):
             )
         )
     else:
-        return render_template(
-            "chat/new_message.html",
-            form=form,
-            title=_(
-                'New message to "%(recipient_name)s"', recipient_name=recipient.link()
-            ),
-            recipient=recipient,
-        )
+        for warning in pm_warnings(current_user, [recipient]):
+            flash(warning, 'warning')
+        return render_template('chat/new_message.html', form=form,
+                               title=_('New message to "%(recipient_name)s"', recipient_name=recipient.link()),
+                               recipient=recipient,
+                               )
 
 
 @bp.route("/chat/denied", methods=["GET"])

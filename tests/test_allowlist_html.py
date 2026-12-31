@@ -262,6 +262,37 @@ class TestAllowlistHtml(unittest.TestCase):
         self.assertIn('loading="lazy"', result)
         self.assertIn('width="200px"', result)
 
+    def test_ordered_list_start_attribute(self):
+        """Test that the start attribute is preserved in ordered lists if present."""
+        html = '<ol start="2"><li>first item</li><li>second item</li></ol>'
+        result = allowlist_html(html, test_env={"fn_string": "fn-test"})
+        self.assertIn('start="2"', result)
+
+    def test_table_align_attributes(self):
+        """Test that style attributes are preserved in tables to allow for alignment."""
+        html = '<table><thead><tr><th style="text-align:center;">Heading</th><th style="text-align:center;">Heading</th></tr></thead><tbody><tr><td style="text-align:center;">1</td><td style="text-align:center;">2</td></tr></tbody></table>'
+        result = allowlist_html(html, test_env={"fn_string": "fn-test"})
+        self.assertIn('style="text-align:center;"', result)
+
+    def test_checkbox_input_allowed(self):
+        """Test that task-list checkbox inputs survive sanitization"""
+        html = '<ul><li><input type="checkbox" disabled class="task-list-item-checkbox"/> item</li></ul>'
+        result = allowlist_html(html, test_env={"fn_string": "fn-test"})
+        self.assertIn('type="checkbox"', result)
+        self.assertIn('disabled', result)
+
+    def test_checked_checkbox_input_allowed(self):
+        """Test that checked checkbox inputs survive sanitization"""
+        html = '<ul><li><input type="checkbox" checked disabled class="task-list-item-checkbox"/> item</li></ul>'
+        result = allowlist_html(html, test_env={"fn_string": "fn-test"})
+        self.assertIn('checked', result)
+
+    def test_non_checkbox_input_removed(self):
+        """Test that non-checkbox input tags are removed"""
+        html = '<p>hi <input type="text" value="x"/> there</p>'
+        result = allowlist_html(html, test_env={"fn_string": "fn-test"})
+        self.assertNotIn('<input', result)
+
 
 if __name__ == "__main__":
     unittest.main()

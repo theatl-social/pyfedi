@@ -10,9 +10,7 @@ echo "📋 Validating current operations before substantial changes"
 
 export FLASK_APP=pyfedi.py
 
-# 1. Start cron daemon (same as production)
-echo "⏰ Starting cron daemon..."
-cron
+# 1. Scheduled jobs are not started in tests (CRON is unset; see entrypoint.sh)
 
 # 2. Database setup and migrations
 echo "🗄️  Setting up test database..."

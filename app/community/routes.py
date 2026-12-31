@@ -69,6 +69,7 @@ from app.community.util import (
     community_theme_list,
     set_community_theme_allowed,
     get_community_theme_allowed,
+    delete_community_task,
     notify_admins_of_post_needing_approval,
 )
 from app.constants import (
@@ -1397,15 +1398,10 @@ def unsubscribe(actor):
                             timeout=10,
                         )
 
-                db.session.query(CommunityMember).filter_by(
-                    user_id=current_user.id, community_id=community.id
-                ).delete()
-                db.session.query(CommunityJoinRequest).filter_by(
-                    user_id=current_user.id, community_id=community.id
-                ).delete()
-                db.session.query(CommunityFlairBlock).filter_by(
-                    user_id=current_user.id, community_id=community.id
-                ).delete()
+                db.session.query(CommunityMember).filter_by(user_id=current_user.id, community_id=community.id).delete()
+                db.session.query(CommunityJoinRequest).filter_by(user_id=current_user.id, community_id=community.id).delete()
+                db.session.query(CommunityFlairBlock).filter_by(user_id=current_user.id, community_id=community.id).delete()
+
                 # Only decrement subscriptions_count for local users (ap_id == None)
                 if current_user.ap_id is None:
                     community.subscriptions_count -= 1
@@ -2000,23 +1996,10 @@ def community_delete(community_id: int):
     if community.is_owner() or current_user.is_admin():
         form = DeleteCommunityForm()
         if form.validate_on_submit():
-            if community.is_local():
-                community.banned = True
-                # todo: federate deletion out to all instances. At end of federation process, delete_dependencies() and delete community
-
-            # record for modlog
-            reason = f"Community {community.name} deleted by {current_user.user_name}"
-            add_to_modlog(
-                "delete_community",
-                actor=current_user,
-                reason=reason,
-                community=community,
-            )
-
-            # actually delete the community
-            community.delete_dependencies()
-            db.session.delete(community)
-            db.session.commit()
+            if current_app.debug:
+                delete_community_task(community_id, current_user.id)
+            else:
+                delete_community_task.delay(community_id, current_user.id)
 
             flash(_("Community deleted"))
             return redirect("/communities")
@@ -3197,7 +3180,9 @@ def community_wiki_edit(actor, page_id):
     community = actor_to_community(actor)
 
     if community is not None:
-        page: CommunityWikiPage = CommunityWikiPage.query.get_or_404(page_id)
+        page: CommunityWikiPage = CommunityWikiPage.query.filter_by(
+            id=page_id, community_id=community.id
+        ).first_or_404()
         if page.can_edit(current_user, community):
             low_bandwidth = request.cookies.get("low_bandwidth", "0") == "1"
 
@@ -3290,7 +3275,9 @@ def community_wiki_delete(actor, page_id):
     community = actor_to_community(actor)
 
     if community is not None:
-        page: CommunityWikiPage = CommunityWikiPage.query.get_or_404(page_id)
+        page: CommunityWikiPage = CommunityWikiPage.query.filter_by(
+            id=page_id, community_id=community.id
+        ).first_or_404()
         if page.can_edit(current_user, community):
             db.session.delete(page)
             db.session.commit()
@@ -3910,7 +3897,8 @@ def lookup(community, domain):
                 return redirect("/")
 
 
-@bp.route("/check_url_already_posted")
+@bp.route('/check_url_already_posted')
+@login_required
 def check_url_already_posted():
     url = request.args.get("link_url")
     if url:

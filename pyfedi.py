@@ -31,7 +31,7 @@ cli.register(app)
 def app_context_processor():
     return dict(getmtime=getmtime, instance_domain=current_app.config['SERVER_NAME'], debug_mode=current_app.debug,
                 pendulum=pendulum, locale=g.locale if hasattr(g, 'locale') else None, notif_server=current_app.config['NOTIF_SERVER'],
-                site=g.site if hasattr(g, 'site') else None, nonce=g.nonce if hasattr(g, 'nonce') else None,
+                site=g.site if hasattr(g, 'site') else None, nonce=g.nonce if hasattr(g, 'nonce') else None, notable=current_app.notable,
                 admin_ids=g.admin_ids if hasattr(g, 'admin_ids') else [], low_bandwidth=g.low_bandwidth if hasattr(g, 'low_bandwidth') else None,
                 can_translate=current_app.config['TRANSLATE_ENDPOINT'] != '',
                 POST_TYPE_LINK=POST_TYPE_LINK, POST_TYPE_IMAGE=POST_TYPE_IMAGE, notif_id_to_string=notif_id_to_string,
@@ -114,6 +114,9 @@ def before_request():
                 {'role_admin': ROLE_ADMIN}).scalars())
             set_setting('admin_ids', g.admin_ids)
 
+    if request.path.startswith('/api/') or request.path.startswith('/static/'):
+        return # the api does not use any of the below
+
     if current_user.is_authenticated:
         current_user.last_seen = datetime.utcnow()
         current_user.email_unread_sent = False
@@ -136,14 +139,14 @@ def after_request(response):
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept, User-Agent'
 
     # Don't set cookies for static resources or ActivityPub responses to make them cachable
-    if request.path.startswith('/static/') or request.path.startswith('/bootstrap/static/') or response.content_type == 'application/activity+json':
+    if request.path.startswith('/static/') or request.path.startswith('/bootstrap/static/') or request.path == '/favicon.ico' or response.content_type == 'application/activity+json':
         # Remove session cookies that mess up caching
         if 'session' in dir(flask):
             from flask import session
             session.modified = False
         # Cache headers for static resources
         # Skip manifest.json as it varies by User-Agent and has its own cache headers
-        if (request.path.startswith('/static/') or request.path.startswith('/bootstrap/static/') or request.path.startswith('/service_worker.js')) and '/manifest.json' not in request.path:
+        if (request.path.startswith('/static/') or request.path.startswith('/bootstrap/static/') or request.path.startswith('/service_worker.js') or request.path == '/favicon.ico') and '/manifest.json' not in request.path:
             response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'  # 1 year
             # Set Vary to only Accept-Encoding for static files to allow upstream proxy caching
             # Static files don't vary by cookie or language, only by Accept-Encoding for compression

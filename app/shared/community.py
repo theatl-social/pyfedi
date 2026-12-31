@@ -297,14 +297,16 @@ def make_community(
     if src == SRC_API:
         input["name"] = slugify(input["name"], separator="_").lower()
 
-        name = input["name"]
-        title = input["title"]
-        nsfw = input["nsfw"]
-        restricted_to_mods = input["restricted_to_mods"]
-        local_only = input["local_only"]
-        discussion_languages = input["discussion_languages"]
-        question_answer = input["question_answer"]
-        user = authorise_api_user(auth, return_type="model")
+        name = input['name']
+        title = input['title']
+        nsfw = input['nsfw']
+        restricted_to_mods = input['restricted_to_mods']
+        local_only = input['local_only']
+        discussion_languages = input['discussion_languages']
+        question_answer = input['question_answer']
+        ai_generated = input['ai_generated']
+        downvote_accept_mode = input['downvote_accept_mode']
+        user = authorise_api_user(auth, return_type='model')
     else:
         if input.url.data.strip().lower().startswith("/c/"):
             input.url.data = input.url.data[3:]
@@ -317,6 +319,8 @@ def make_community(
         local_only = input.local_only.data
         discussion_languages = input.languages.data
         question_answer = input.question_answer.data
+        ai_generated = input.ai_generated.data
+        downvote_accept_mode = input.downvote_accept_mode.data
         user = current_user
 
     if user.verified is False or user.private_key is None:
@@ -342,27 +346,16 @@ def make_community(
         raise Exception("community with that name already exists")
 
     private_key, public_key = RsaKeys.generate_keypair()
-    community = Community(
-        title=title,
-        name=name,
-        nsfw=nsfw,
-        restricted_to_mods=restricted_to_mods,
-        local_only=local_only,
-        private_key=private_key,
-        public_key=public_key,
-        ap_profile_id=ap_profile_id,
-        ap_public_url="https://" + current_app.config["SERVER_NAME"] + "/c/" + name,
-        ap_followers_url="https://"
-        + current_app.config["SERVER_NAME"]
-        + "/c/"
-        + name
-        + "/followers",
-        ap_domain=current_app.config["SERVER_NAME"],
-        subscriptions_count=1,
-        instance_id=1,
-        question_answer=question_answer,
-        first_federated_at=utcnow(),
-    )
+    community = Community(title=title, name=name, nsfw=nsfw, restricted_to_mods=restricted_to_mods,
+                          local_only=local_only,
+                          private_key=private_key, public_key=public_key,
+                          ap_profile_id=ap_profile_id,
+                          ap_public_url='https://' + current_app.config['SERVER_NAME'] + '/c/' + name,
+                          ap_followers_url='https://' + current_app.config['SERVER_NAME'] + '/c/' + name + '/followers',
+                          ap_domain=current_app.config['SERVER_NAME'],
+                          subscriptions_count=1, instance_id=1,
+                          question_answer=question_answer, first_federated_at=utcnow(),
+                          ai_generated=ai_generated, downvote_accept_mode=downvote_accept_mode)
     try:
         db.session.add(community)
         db.session.commit()
@@ -413,17 +406,19 @@ def edit_community(
     from_scratch=False,
 ):
     if src == SRC_API:
-        title = input["title"]
-        description = input["description"]
-        rules = input["rules"]
-        icon_url = input["icon_url"]
-        banner_url = input["banner_url"]
-        nsfw = input["nsfw"]
-        restricted_to_mods = input["restricted_to_mods"]
-        local_only = input["local_only"]
-        discussion_languages = input["discussion_languages"]
-        question_answer = input["question_answer"]
-        user = authorise_api_user(auth, return_type="model")
+        title = input['title']
+        description = input['description']
+        rules = input['rules']
+        icon_url = input['icon_url']
+        banner_url = input['banner_url']
+        nsfw = input['nsfw']
+        restricted_to_mods = input['restricted_to_mods']
+        local_only = input['local_only']
+        discussion_languages = input['discussion_languages']
+        question_answer = input['question_answer']
+        ai_generated = input['ai_generated']
+        downvote_accept_mode = input['downvote_accept_mode']
+        user = authorise_api_user(auth, return_type='model')
     else:
         title = input.community_name.data
         description = piefed_markdown_to_lemmy_markdown(input.description.data)
@@ -443,6 +438,8 @@ def edit_community(
         local_only = input.local_only.data
         discussion_languages = input.languages.data
         question_answer = input.question_answer.data
+        ai_generated = input.ai_generated.data
+        downvote_accept_mode = input.downvote_accept_mode.data
         user = current_user
 
     icon_url_changed = banner_url_changed = False
@@ -503,6 +500,8 @@ def edit_community(
     community.restricted_to_mods = restricted_to_mods
     community.local_only = local_only
     community.question_answer = question_answer
+    community.ai_generated = ai_generated
+    community.downvote_accept_mode = downvote_accept_mode
     db.session.commit()
 
     if not from_scratch:

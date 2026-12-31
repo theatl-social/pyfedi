@@ -16,7 +16,7 @@ import boto3
 import pillow_jxl  # noqa: F401 - registers JPEG XL with Pillow
 import httpx
 from PIL import Image, ImageOps
-from flask import current_app, request, g, url_for, json
+from flask import current_app, request, g, url_for, json, abort, jsonify
 from flask_babel import _, force_locale, gettext
 from furl import furl
 from redis.exceptions import LockNotOwnedError
@@ -31,85 +31,20 @@ from app.activitypub.signature import (
     RsaKeys,
 )
 from app.constants import *
-from app.models import (
-    User,
-    Post,
-    Community,
-    File,
-    PostReply,
-    Instance,
-    utcnow,
-    PostVote,
-    PostReplyVote,
-    ActivityPubLog,
-    Notification,
-    Site,
-    CommunityMember,
-    InstanceRole,
-    Report,
-    Conversation,
-    Language,
-    Tag,
-    Poll,
-    PollChoice,
-    CommunityBan,
-    CommunityJoinRequest,
-    NotificationSubscription,
-    Licence,
-    UserExtraField,
-    Feed,
-    FeedMember,
-    FeedItem,
-    CommunityFlair,
-    UserFlair,
-    Topic,
-    Event,
-    InstanceBan,
-    Emoji,
-    post_file,
-)
-from app.utils import (
-    get_request,
-    allowlist_html,
-    get_setting,
-    ap_datetime,
-    markdown_to_html,
-    is_image_url,
-    domain_from_url,
-    gibberish,
-    ensure_directory_exists,
-    head_request,
-    shorten_string,
-    fixup_url,
-    microblog_content_to_title,
-    is_video_url,
-    notification_subscribers,
-    communities_banned_from,
-    html_to_text,
-    add_to_modlog,
-    joined_communities,
-    moderating_communities,
-    get_task_session,
-    is_video_hosting_site,
-    opengraph_parse,
-    mastodon_extra_field_link,
-    blocked_users,
-    piefed_markdown_to_lemmy_markdown,
-    store_files_in_s3,
-    guess_mime_type,
-    get_recipient_language,
-    patch_db_session,
-    to_srgb,
-    communities_banned_from_all_users,
-    blocked_communities,
-    blocked_or_banned_instances,
-    instance_community_ids,
-    banned_instances,
-    instance_banned,
-    communities_run_by_inactive_mods,
-    can_downvote,
-    can_upvote,
-)
+from app.models import User, Post, Community, File, PostReply, Instance, utcnow, \
+    PostVote, PostReplyVote, ActivityPubLog, Notification, Site, CommunityMember, InstanceRole, Report, Conversation, \
+    Language, Tag, Poll, PollChoice, CommunityBan, CommunityJoinRequest, NotificationSubscription, \
+    Licence, UserExtraField, Feed, FeedMember, FeedItem, CommunityFlair, UserFlair, Topic, Event, InstanceBan, Emoji, \
+    Blocklist, post_file
+from app.utils import get_request, allowlist_html, get_setting, ap_datetime, markdown_to_html, \
+    is_image_url, domain_from_url, gibberish, ensure_directory_exists, shorten_string, fixup_url, \
+    microblog_content_to_title, is_video_url, \
+    notification_subscribers, communities_banned_from, html_to_text, add_to_modlog, joined_communities, \
+    moderating_communities, get_task_session, is_video_hosting_site, opengraph_parse, mastodon_extra_field_link, \
+    blocked_users, piefed_markdown_to_lemmy_markdown, store_files_in_s3, guess_mime_type, get_recipient_language, \
+    patch_db_session, to_srgb, communities_banned_from_all_users, blocked_communities, blocked_or_banned_instances, \
+    instance_community_ids, banned_instances, communities_run_by_inactive_mods, can_downvote, \
+    can_upvote, activity_is_type, head_request
 
 
 def public_key():
@@ -505,6 +440,8 @@ def find_actor_or_create_cached(
             actor_obj = db.session.get(Community, actor_id)
         elif actor_type == "Feed":
             actor_obj = db.session.get(Feed, actor_id)
+        elif actor_type == 'Blocklist':
+            actor_obj = db.session.get(Blocklist, actor_id)
 
         if actor_obj:
             # Schedule a refresh if needed
@@ -792,6 +729,12 @@ def user_removed_from_remote_server(actor_url, is_piefed=False):
 
 
 def refresh_user_profile(user_id):
+
+    # stop multiple activities from the same actor being processed simultaneously from causing multiple profile refreshes
+    from app import redis_client
+    if not redis_client.set(f'refreshing_user_{user_id}', 1, ex=300, nx=True):  # set with the nx flag is an atomic conditional write, and Redis tells us through the return value whether the write happened
+        return
+
     if current_app.debug:
         refresh_user_profile_task(user_id)
     else:
@@ -991,10 +934,17 @@ def refresh_user_profile_task(user_id):
         session.rollback()
         raise
     finally:
+        from app import redis_client
+        redis_client.delete(f'refreshing_user_{user_id}')
         session.close()
 
 
 def refresh_community_profile(community_id, activity_json=None):
+    # stop multiple activities from the same actor being processed simultaneously from causing multiple profile refreshes
+    from app import redis_client
+    if not redis_client.set(f'refreshing_community_{community_id}', 1, ex=300, nx=True):
+        return
+
     if current_app.debug:
         refresh_community_profile_task(community_id, activity_json)
     else:
@@ -1321,10 +1271,16 @@ def refresh_community_profile_task(community_id, activity_json):
         session.rollback()
         raise
     finally:
+        from app import redis_client
+        redis_client.delete(f'refreshing_community_{community_id}')
         session.close()
 
 
 def refresh_feed_profile(feed_id):
+    # stop multiple activities from the same actor being processed simultaneously from causing multiple profile refreshes
+    from app import redis_client
+    if not redis_client.set(f'refreshing_feed_{feed_id}', 1, ex=300, nx=True):
+        return
     if current_app.debug:
         refresh_feed_profile_task(feed_id)
     else:
@@ -1538,6 +1494,8 @@ def refresh_feed_profile_task(feed_id):
         session.rollback()
         raise
     finally:
+        from app import redis_client
+        redis_client.delete(f'refreshing_feed_{feed_id}')
         session.close()
 
 
@@ -1564,60 +1522,33 @@ def actor_json_to_model(activity_json, address, server):
         or not (host == expected or host.endswith("." + expected))
     ):
         return None
-    if activity_json["type"] == "Person" or activity_json["type"] == "Service":
-        user = (
-            db.session.query(User)
-            .filter(User.ap_profile_id == activity_json["id"].lower())
-            .first()
-        )
+    if activity_is_type(activity_json, ['Person', 'Service']):
+        user = db.session.query(User).filter(User.ap_profile_id == activity_json['id'].lower()).first()
         if user:
             return user
         try:
-            user = User(
-                user_name=activity_json["preferredUsername"].strip(),
-                title=activity_json["name"].strip()
-                if "name" in activity_json and activity_json["name"]
-                else None,
-                email=f"{address}@{server}",
-                matrix_user_id=activity_json["matrixUserId"]
-                if "matrixUserId" in activity_json
-                else "",
-                indexable=activity_json["indexable"]
-                if "indexable" in activity_json
-                else True,
-                searchable=activity_json["discoverable"]
-                if "discoverable" in activity_json
-                else True,
-                created=activity_json["published"]
-                if "published" in activity_json
-                else utcnow(),
-                ap_id=f"{address.lower()}@{server.lower()}",
-                ap_public_url=activity_json["id"],
-                ap_profile_id=activity_json["id"].lower(),
-                ap_inbox_url=activity_json["endpoints"]["sharedInbox"]
-                if "endpoints" in activity_json
-                else activity_json["inbox"]
-                if "inbox" in activity_json
-                else "",
-                ap_followers_url=activity_json["followers"]
-                if "followers" in activity_json
-                else None,
-                ap_preferred_username=activity_json["preferredUsername"],
-                ap_manually_approves_followers=activity_json[
-                    "manuallyApprovesFollowers"
-                ]
-                if "manuallyApprovesFollowers" in activity_json
-                else False,
-                ap_fetched_at=utcnow(),
-                ap_domain=server,
-                public_key=activity_json["publicKey"]["publicKeyPem"],
-                bot=True if activity_json["type"] == "Service" else False,
-                instance_id=find_instance_id(server),
-                accept_private_messages=activity_json["acceptPrivateMessages"]
-                if "acceptPrivateMessages" in activity_json
-                else 3,
-                # language=community_json['language'][0]['identifier'] # todo: language
-            )
+            user = User(user_name=activity_json['preferredUsername'].strip(),
+                        title=activity_json['name'].strip() if 'name' in activity_json and activity_json['name'] else None,
+                        email=f"{address}_{gibberish(5)}@{server}",
+                        matrix_user_id=activity_json['matrixUserId'] if 'matrixUserId' in activity_json else '',
+                        indexable=activity_json['indexable'] if 'indexable' in activity_json else True,
+                        searchable=activity_json['discoverable'] if 'discoverable' in activity_json else True,
+                        created=activity_json['published'] if 'published' in activity_json else utcnow(),
+                        ap_id=f"{address.lower()}@{server.lower()}",
+                        ap_public_url=activity_json['id'],
+                        ap_profile_id=activity_json['id'].lower(),
+                        ap_inbox_url=activity_json['endpoints']['sharedInbox'] if 'endpoints' in activity_json else activity_json['inbox'] if 'inbox' in activity_json else '',
+                        ap_followers_url=activity_json['followers'] if 'followers' in activity_json else None,
+                        ap_preferred_username=activity_json['preferredUsername'],
+                        ap_manually_approves_followers=activity_json['manuallyApprovesFollowers'] if 'manuallyApprovesFollowers' in activity_json else False,
+                        ap_fetched_at=utcnow(),
+                        ap_domain=server,
+                        public_key=activity_json['publicKey']['publicKeyPem'],
+                        bot=True if activity_is_type(activity_json, 'Service') else False,
+                        instance_id=find_instance_id(server),
+                        accept_private_messages=activity_json['acceptPrivateMessages'] if 'acceptPrivateMessages' in activity_json else 3
+                        # language=community_json['language'][0]['identifier'] # todo: language
+                        )
         except KeyError:
             current_app.logger.error(
                 f"KeyError for {address}@{server} while parsing " + str(activity_json)
@@ -1713,12 +1644,8 @@ def actor_json_to_model(activity_json, address, server):
         if user.cover_id and get_setting("cache_remote_images_locally", True):
             make_image_sizes(user.cover_id, 878, None, "users")
         return user
-    elif activity_json["type"] == "Group":
-        community = (
-            db.session.query(Community)
-            .filter(Community.ap_profile_id == activity_json["id"].lower())
-            .first()
-        )
+    elif activity_is_type(activity_json, 'Group'):
+        community = db.session.query(Community).filter(Community.ap_profile_id == activity_json['id'].lower()).first()
         if community:
             return community
         if "attributedTo" in activity_json and isinstance(
@@ -1923,12 +1850,8 @@ def actor_json_to_model(activity_json, address, server):
         plugins.fire_hook("new_remote_community", community)
 
         return community
-    elif activity_json["type"] == "Feed":
-        feed = (
-            db.session.query(Feed)
-            .filter(Feed.ap_profile_id == activity_json["id"].lower())
-            .first()
-        )
+    elif activity_is_type(activity_json, 'Feed'):
+        feed = db.session.query(Feed).filter(Feed.ap_profile_id == activity_json['id'].lower()).first()
         if feed:
             return feed
         if "attributedTo" in activity_json and isinstance(
@@ -2119,6 +2042,72 @@ def actor_json_to_model(activity_json, address, server):
             for child_feed in activity_json["childFeeds"]:
                 populate_child_feed(feed.id, child_feed)
         return feed
+    elif activity_is_type(activity_json, 'Blocklist'):
+        blocklist = db.session.query(Blocklist).filter(Blocklist.ap_profile_id == activity_json['id'].lower()).first()
+        if blocklist:
+            return blocklist
+
+        # find the owner. attributedTo is the owner's actor url, 'moderators' is a collection of them.
+        owner = None
+        if isinstance(activity_json.get('attributedTo'), str):
+            owner = find_actor_or_create(activity_json['attributedTo'])
+        elif activity_json.get('moderators'):
+            try:
+                owners_data = get_request(activity_json['moderators'], headers={'Accept': 'application/activity+json'})
+                if owners_data.status_code == 200:
+                    owners_json = owners_data.json()
+                    if owners_json.get('orderedItems'):
+                        owner = find_actor_or_create(owners_json['orderedItems'][0])
+                owners_data.close()
+            except Exception:
+                owner = None
+        if owner is None or not isinstance(owner, User):
+            return None
+
+        blocklist = Blocklist(user_id=owner.id,
+                              title=activity_json.get('name', activity_json['preferredUsername']).strip(),
+                              machine_name=activity_json['preferredUsername'].strip().lower(),
+                              created_at=activity_json['published'] if 'published' in activity_json else utcnow(),
+                              last_edit=activity_json['updated'] if 'updated' in activity_json else utcnow(),
+                              num_blocked=0,
+                              subscriptions_count=0,
+                              ap_id=f"{address[1:].lower()}@{server.lower()}" if address.startswith('%') else f"{address.lower()}@{server.lower()}",
+                              ap_public_url=activity_json['id'],
+                              ap_profile_id=activity_json['id'].lower(),
+                              ap_preferred_username=activity_json['preferredUsername'],
+                              ap_followers_url=activity_json.get('followers'),
+                              ap_following_url=activity_json.get('following'),
+                              ap_inbox_url=activity_json['endpoints']['sharedInbox'] if 'endpoints' in activity_json else activity_json['inbox'],
+                              ap_outbox_url=activity_json.get('outbox'),
+                              ap_moderators_url=activity_json.get('moderators'),
+                              ap_fetched_at=utcnow(),
+                              ap_domain=server.lower(),
+                              public_key=activity_json['publicKey']['publicKeyPem'],
+                              instance_id=find_instance_id(server)
+                              )
+
+        description_html = activity_json.get('summary') or ''
+        if description_html:
+            blocklist.description_html = allowlist_html(description_html)
+            if 'source' in activity_json and activity_json['source'].get('mediaType') == 'text/markdown':
+                blocklist.description = activity_json['source']['content']
+                blocklist.description_html = markdown_to_html(blocklist.description)  # prefer Markdown if provided, overwrite version obtained from HTML
+            else:
+                blocklist.description = html_to_text(blocklist.description_html)
+
+        try:
+            db.session.add(blocklist)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return db.session.query(Blocklist).filter_by(ap_profile_id=activity_json['id'].lower()).one()
+
+        # get the accounts on the list, from the remote blocklist's /following collection. Nobody here is subscribed
+        # yet so this won't create any UserBlocks.
+        from app.shared.blocklist import sync_remote_blocklist_items
+        sync_remote_blocklist_items(blocklist)
+
+        return blocklist
 
 
 # Save two different versions of a File, after downloading it from file.source_url. Set a width parameter to None to avoid generating one of that size
@@ -2151,9 +2140,7 @@ def make_image_sizes_async(
             with patch_db_session(session):
                 file: File = session.query(File).get(file_id)
                 if file and file.source_url:
-                    if file.source_url.endswith(
-                        ".gif"
-                    ):  # don't resize gifs, it breaks their animation
+                    if file.source_url.endswith('.gif') or file.source_url.endswith('.avif'):    # don't resize gifs or avifs, it breaks their animation
                         return
                     try:
                         source_image_response = get_request(file.source_url)
@@ -3585,7 +3572,7 @@ def create_post_reply(
                     # if checking for previous comments seems overly-involved, a cheaper solution is perhaps to just be to reject Mentions from MBIN in comments with a depth > 0
 
                 blocked_senders = blocked_users(recipient.id)
-                if post_reply.user_id not in blocked_senders:
+                if post_reply.user_id not in blocked_senders and post_reply.instance_id not in blocked_or_banned_instances(recipient.id):
                     author = User.query.get(post_reply.user_id)
                     targets_data = {
                         "gen": "0",
@@ -4118,12 +4105,9 @@ def update_post_reply_from_activity(reply: PostReply, request_json: dict):
                                             continue
 
                                 blocked_senders = blocked_users(recipient.id)
-                                if reply.user_id not in blocked_senders:
-                                    existing_notification = Notification.query.filter(
-                                        Notification.user_id == recipient.id,
-                                        Notification.url
-                                        == f"{current_app.config['SERVER_URL']}/comment/{reply.id}",
-                                    ).first()
+                                if reply.user_id not in blocked_senders and reply.instance_id not in blocked_or_banned_instances(recipient.id):
+                                    existing_notification = Notification.query.filter(Notification.user_id == recipient.id,
+                                                                                      Notification.url == f"{current_app.config['SERVER_URL']}/comment/{reply.id}").first()
                                     if not existing_notification:
                                         author = User.query.get(reply.user_id)
                                         targets_data = {
@@ -4241,7 +4225,7 @@ def update_post_from_activity(post: Post, request_json: dict):
                             recipient = User.query.filter_by(ap_profile_id=profile_id, ap_id=None).first()
                             if recipient:
                                 blocked_senders = blocked_users(recipient.id)
-                                if post.user_id not in blocked_senders:
+                                if post.user_id not in blocked_senders and post.instance_id not in blocked_or_banned_instances(recipient.id):
                                     existing_notification = Notification.query.filter(Notification.user_id == recipient.id,
                                                                                       Notification.url == f"{current_app.config['SERVER_URL']}/post/{post.id}").first()
                                     if not existing_notification:
@@ -5178,16 +5162,14 @@ def create_resolved_object(
 
     user = find_actor_or_create(actor)
     if user and community and post_data:
-        activity = "update" if "updated" in post_data else "create"
-        request_json = {
-            "id": f"https://{uri_domain}/activities/{activity}/{gibberish(15)}",
-            "object": post_data,
-        }
-        if (
-            "inReplyTo" in request_json["object"]
-            and request_json["object"]["inReplyTo"]
-        ):
-            if activity == "update":
+        activity = 'update' if 'updated' in post_data else 'create'
+        # make a fake activity, to feed in to the usual content creation functions
+        request_json = {'id': f"https://{uri_domain}/activities/{activity}/{gibberish(15)}", 'object': post_data}
+        for field in ('to', 'cc'):      # to / cc are used to determine if a post is private
+            if field in post_data:
+                request_json[field] = post_data[field] if isinstance(post_data[field], list) else [post_data[field]]
+        if 'inReplyTo' in request_json['object'] and request_json['object']['inReplyTo']:
+            if activity == 'update':
                 post_reply = PostReply.get_by_ap_id(uri)
                 if post_reply:
                     update_post_reply_from_activity(post_reply, request_json)
@@ -5555,21 +5537,17 @@ def find_community(request_json):
                 return comment_being_replied_to.community
 
     # Update / Video from PeerTube (possibly an edit, more likely an invite to query Likes / Replies endpoints)
-    if rj["type"] == "Video":
-        if "attributedTo" in rj and isinstance(rj["attributedTo"], list):
-            for a in rj["attributedTo"]:
+    if activity_is_type(rj, 'Video'):
+        if 'attributedTo' in rj and isinstance(rj['attributedTo'], list):
+            for a in rj['attributedTo']:
                 if isinstance(a, str):
                     potential_community = Community.query.filter_by(
                         ap_profile_id=a.lower()
                     ).first()
                     if potential_community:
                         return potential_community
-                elif a["type"] == "Group":
-                    potential_community = (
-                        db.session.query(Community)
-                        .filter_by(ap_profile_id=a["id"].lower())
-                        .first()
-                    )
+                elif activity_is_type(a, 'Group'):
+                    potential_community = db.session.query(Community).filter_by(ap_profile_id=a['id'].lower()).first()
                     if potential_community:
                         return potential_community
 
@@ -5737,3 +5715,20 @@ def sync_remote_gallery(post, attachments, thumbnail=None):
             file.delete_from_disk(purge_cdn=False)
             db.session.delete(file)
     db.session.commit()
+
+
+def _local_blocklist_or_404(actor: str) -> Blocklist:
+    actor = actor.strip().lower()
+    if '@' in actor:
+        abort(400)  # don't provide activitypub info for remote blocklists
+    blocklist = db.session.query(Blocklist).filter_by(machine_name=actor, ap_id=None).first()
+    if blocklist is None:
+        abort(404)
+    return blocklist
+
+
+def _activitypub_response(data, max_age=10):
+    resp = jsonify(data)
+    resp.content_type = 'application/activity+json'
+    resp.headers.set('Cache-Control', f'public, max-age={max_age}')
+    return resp

@@ -1,4 +1,7 @@
-from flask import current_app, abort
+import random
+import re
+
+from flask import current_app, abort, session
 from flask_login import current_user
 from furl import furl
 from sqlalchemy import text, desc, func, asc
@@ -10,10 +13,13 @@ from app import db, cache
 from app.activitypub.util import make_image_sizes
 from app.api.alpha.utils.post import get_post_list
 from app.api.alpha.utils.reply import get_reply_list
-from app.api.alpha.views import user_view, reply_view, post_view, community_view, captcha_view, topic_view, feed_view
+from app.api.alpha.views import user_view, reply_view, post_view, community_view, captcha_view, topic_view, feed_view, \
+    domain_view, instance_view, flair_view, filter_view
 from app.constants import *
 from app.models import Conversation, ChatMessage, Notification, PostReply, User, Post, Community, File, UserFlair, \
-    user_file, UserExtraField, UserNote, RevokedToken, utcnow, NotificationSubscription, Topic, Feed, CommunityMember
+    user_file, UserExtraField, UserNote, RevokedToken, utcnow, NotificationSubscription, Topic, Feed, CommunityMember, \
+    UserBlock, CommunityBlock, Domain, DomainBlock, Instance, InstanceBlock, CommunityFlair, CommunityFlairBlock, \
+    Filter, Site, Blocklist
 from app.shared.user import block_another_user, unblock_another_user, subscribe_user, ban_user, unban_user, follow_user, \
     unfollow_user
 from app.shared.post import subscribe_post
@@ -23,7 +29,12 @@ from app.shared.community import subscribe_community
 from app.shared.topic import subscribe_topic
 from app.utils import authorise_api_user, in_sorted_list, user_in_restricted_country, user_access, user_notes, \
     get_setting, create_captcha, moderating_communities_ids, communities_banned_from, joined_or_modding_communities, \
-    blocked_communities, blocked_or_banned_instances, subscribed_feeds
+    blocked_communities, blocked_or_banned_instances, subscribed_feeds, user_filters_home, user_filters_posts, \
+    user_filters_replies, filtered_out_communities, ip_address, actor_contains_blocked_words, gibberish, \
+    finalize_user_setup, decode_captcha
+from app.auth.util import handle_abandoned_open_instance, get_country, is_country_blocked, random_token, \
+    user_ip_banned, user_cookie_banned, get_font_preference, create_registration_application
+from app.email import send_verification_email
 
 
 def get_user(auth, data):
@@ -244,9 +255,9 @@ def get_user_replies(auth, data, mentions=False):
             vote_effect = -1
         reply_json = reply_view(reply=reply, variant=3, user_id=user_id,
             is_user_banned_from_community=reply.community_id in user_details['user_ban_community_ids'],
-            is_user_following_community=reply.community_id in user_details['followed_community_ids'],
+            is_user_following_community=in_sorted_list(user_details['followed_community_ids'], reply.community_id),
             is_reply_bookmarked=reply.id in user_details['bookmarked_reply_ids'],
-            is_creator_blocked=reply.user_id in user_details['blocked_creator_ids'],
+            is_creator_blocked=in_sorted_list(user_details['blocked_creator_ids'], reply.user_id),
             vote_effect=vote_effect,
             is_reply_subscribed=reply.id in user_details['subscribed_reply_ids'],
             is_user_moderator=reply.community_id in user_details['moderated_community_ids'])
@@ -336,8 +347,8 @@ def put_user_save_user_settings(auth, data):
     genai_visibility = data['genai_visibility'] if 'genai_visibility' in data else None
     show_read_posts = data['show_read_posts'] if 'show_read_posts' in data else None
     about = data['bio'] if 'bio' in data else None
-    default_sort = data['default_sort_type'] if 'default_sort' in data else None
-    default_comment_sort = data['default_comment_sort_type'] if 'default_comment_sort' in data else None
+    default_sort = data['default_sort_type'] if 'default_sort_type' in data else None
+    default_comment_sort = data['default_comment_sort_type'] if 'default_comment_sort_type' in data else None
     extra_fields = data['extra_fields'] if 'extra_fields' in data else None
     reply_collapse_threshold = data['reply_collapse_threshold'] if 'reply_collapse_threshold' in data else None
     reply_hide_threshold = data['reply_hide_threshold'] if 'reply_hide_threshold' in data else None
@@ -367,7 +378,7 @@ def put_user_save_user_settings(auth, data):
     else:
         avatar = None
         remove_avatar = False
-
+    
     if "cover" in data:
         if not data["cover"]:
             # null value passed, remove avatar image
@@ -408,7 +419,7 @@ def put_user_save_user_settings(auth, data):
                 user.hide_nsfw = 0
         elif show_nsfw == False:
             user.hide_nsfw = 1
-
+    
     if nsfl_visibility:
         if nsfl_visibility == "Show":
             user.hide_nsfl = 0
@@ -442,7 +453,7 @@ def put_user_save_user_settings(auth, data):
     if user_in_restricted_country(user):
         user.hide_nsfw = 1  # Hide nsfw
         user.hide_nsfl = 1
-
+    
     if bot_visibility:
         if bot_visibility == "Show":
             user.ignore_bots = 0
@@ -452,7 +463,6 @@ def put_user_save_user_settings(auth, data):
             user.ignore_bots = 2
         elif bot_visibility == "Transparent":
             user.ignore_bots = 3
-
 
     if show_read_posts == True:
         user.hide_read_posts = False
@@ -513,7 +523,7 @@ def put_user_save_user_settings(auth, data):
         user.default_sort = default_sort.lower()
     if default_comment_sort is not None:
         user.default_comment_sort = default_comment_sort.lower()
-
+    
     if extra_fields:
         current_num_fields = user.extra_fields.count()
         new_extra_fields = []
@@ -529,11 +539,11 @@ def put_user_save_user_settings(auth, data):
                 # Editing or deleting existing field
                 if field['id'] not in user_field_ids:
                     raise Exception(f"Permission denied. Extra field {field['id']} belongs to different user")
-
+                
                 user_field = UserExtraField.query.get(field['id'])
                 label = field['label'] if 'label' in field else None
                 text = field['text'] if 'text' in field else None
-
+                
                 if not label or not text:
                     # Mark field for deletion
                     fields_to_remove.append(user_field)
@@ -542,7 +552,7 @@ def put_user_save_user_settings(auth, data):
                     # Edit existing field
                     user_field.label = label
                     user_field.text = text
-
+            
             elif 'label' in field and 'text' in field:
                 # Create new field
                 label = field['label']
@@ -551,7 +561,7 @@ def put_user_save_user_settings(auth, data):
                 if label and text:
                     new_extra_fields.append(UserExtraField(label=label.strip(), text=text.strip()))
                     current_num_fields += 1
-
+            
         if current_num_fields <= 4:
             # Remove fields
             for field in fields_to_remove:
@@ -561,23 +571,23 @@ def put_user_save_user_settings(auth, data):
                 user.extra_fields.append(field)
         elif current_num_fields > 4:
             raise Exception("Cannot have more than four extra fields")
-
+    
     if reply_collapse_threshold:
         user.reply_collapse_threshold = reply_collapse_threshold
-
+    
     if reply_hide_threshold:
         user.reply_hide_threshold = reply_hide_threshold
-
+    
     if hide_low_quality == True:
         user.hide_low_quality = True
     elif hide_low_quality == False:
         user.hide_low_quality = False
-
+    
     if community_keyword_filter:
         user.community_keyword_filter = ", ".join(community_keyword_filter)
     elif community_keyword_filter is None:
         user.community_keyword_filter = ""
-
+    
     if accept_private_messages:
         if accept_private_messages == "None":
             user.accept_private_messages = 0
@@ -587,47 +597,47 @@ def put_user_save_user_settings(auth, data):
             user.accept_private_messages = 2
         elif accept_private_messages == "All":
             user.accept_private_messages = 3
-
+    
     if newsletter == True:
         user.newsletter = True
     elif newsletter == False:
         user.newsletter = False
-
+    
     if email_unread == True:
         user.email_unread = True
     elif email_unread == False:
         user.email_unread = False
-
+    
     if searchable == True:
         user.searchable = True
     elif searchable == False:
         user.searchable = False
-
+    
     if indexable == True:
         user.indexable = True
     elif indexable == False:
         user.indexable = False
-
+    
     if federate_votes == True:
         user.vote_privately = False
     elif federate_votes == False:
         user.vote_privately = True
-
+    
     if feed_auto_follow == True:
         user.feed_auto_follow = True
     elif feed_auto_follow == False:
         user.feed_auto_follow = False
-
+    
     if feed_auto_leave == True:
         user.feed_auto_leave = True
     elif feed_auto_leave == False:
         user.feed_auto_leave = False
-
+    
     if bot == True:
         user.bot = True
     elif bot == False:
         user.bot = False
-
+    
     if display_name == "[deleted]":
         raise Exception("this display name is reserved")
     elif display_name:
@@ -846,7 +856,7 @@ def _process_notification_item(item):
             notification_json['notif_body'] = comment.body if comment.body else ''
             notification_json['status'] = 'Read' if item.read else 'Unread'
             return notification_json
-
+    
     return False
 
 
@@ -864,7 +874,7 @@ def put_user_notification_state(auth, data):
     except AttributeError:
         # Problems looking something up in the db
         raise Exception("There was a problem processing that notification")
-
+    
     if not res:
         # Unsupported notification type
         raise Exception("This notification type is currently unsupported in the api")
@@ -979,7 +989,7 @@ def post_user_set_note(auth, data):
         existing_note = UserNote.query.filter(UserNote.target_id == target_user_id, UserNote.user_id == user.id).first()
         if existing_note:
             db.session.delete(existing_note)
-
+    
     db.session.commit()
 
     cache.delete_memoized(user_view)
@@ -1028,17 +1038,17 @@ def post_user_logout(auth):
     """Revoke the current JWT token by adding its jti to RevokedToken table."""
     if not auth:
         raise Exception('incorrect_login')
-
+    
     if not auth.startswith('Bearer '):
         raise Exception('incorrect_login')
-
+    
     token = auth[7:]  # remove 'Bearer '
-
+    
     try:
         decoded = jwt.decode(token, current_app.config['SECRET_KEY'], algorithms=["HS256"])
     except Exception:
         raise Exception('incorrect_login')
-
+    
     jti = decoded.get('jti')
     if jti:
         # Check if already revoked
@@ -1046,12 +1056,171 @@ def post_user_logout(auth):
             revoked_token = RevokedToken(jti=jti)
             db.session.add(revoked_token)
             db.session.commit()
-
+    
     return {'success': True}
 
 
 def post_user_register(data):
-    ...
+    # Don't allow inactive instances to accept applications
+    handle_abandoned_open_instance()
+
+    username = (data["username"]).strip()
+    password = (data["password"]).strip()
+    password_verify = (data["password_verify"]).strip()
+    show_nsfw = int(data["show_nsfw"]) if "show_nsfw" in data else None
+    email = (data["email"]).strip()
+    captcha_uuid = data["captcha_uuid"] if "captcha_uuid" in data else None
+    captcha_answer = data["captcha_answer"] if "captcha_answer" in data else None
+    honeypot = "honeypot" in data
+    answer = data["answer"] if "answer" in data else None
+
+    # Get current site to reference stuff
+    site: Site = Site.query.get(1)
+
+    # A whole host of reasons why the registration might be denied
+    # Registration is closed
+    if site.registration_mode == "Closed":
+        raise Exception("registration is closed")
+
+    if site.registration_mode == "RequireApplication":
+        # No answer provided when it is needed
+        if site.application_question and not answer:
+            raise Exception("answer field is required with registration")
+
+        # Answer is too long
+        if site.application_question and len(answer) >= 512:
+            raise Exception("answer field is too long")    
+
+    # honeypot field was present
+    if honeypot:
+        raise Exception("registration declined")
+
+    # passwords don't match
+    if password != password_verify:
+        raise Exception("passwords don't match")
+
+    # Bad password
+    if password.lower() in ["password", "12345678", "1234567890"]:
+        raise Exception("password is too simple")
+
+    # Password is too simple
+    first_char = password.lower()[0]
+    all_the_same = True
+    for chars in password.lower()[1:]:
+        if chars != first_char:
+            all_the_same = False
+            break
+    if all_the_same:
+        raise Exception("password is too simple")
+
+    # Bad password length
+    if not 8 <= len(password) <= 128:
+        raise Exception("password must be between 8 and 128 characters")
+
+    # Username allowed characters
+    if not re.match(r'^[a-zA-Z0-9_]+$', username):
+        raise Exception("password contains invalid characters")
+
+    # Don't allow admin as username
+    if username.lower() == 'admin':
+        raise Exception("invalid username")
+
+    # Check username for blocked words
+    if actor_contains_blocked_words(username):
+        raise Exception("invalid username")
+
+    # Bad email length
+    if not 5 <= len(email) <= 255:
+        raise Exception("invalid email")
+
+    # Disallowed country
+    user_ip = ip_address()
+    user_country = get_country(user_ip)
+    if is_country_blocked(user_country):
+        raise Exception("not accepting registrations from this country")
+
+    # Email is already being used
+    existing_email = User.query.filter(func.lower(User.email) == func.lower(email)).first()
+    if existing_email:
+        raise Exception("email already in use")
+
+    # Username is already in use (cross-check with other local actors as well)
+    existing_user = User.query.filter(func.lower(User.user_name) == func.lower(username)).filter_by(ap_id=None).first()
+    existing_community = Community.query.filter(func.lower(Community.name) == func.lower(username)). \
+        filter_by(ap_id=None).first()
+    existing_feed = Feed.query.filter(func.lower(Feed.name) == func.lower(username)).filter_by(ap_id=None).first()
+    existing_blocklist = Blocklist.query.filter(func.lower(Blocklist.machine_name) == func.lower(username)). \
+        filter_by(ap_id=None).first()
+
+    if any([existing_user, existing_community, existing_feed, existing_blocklist]):
+        if existing_user and existing_user.deleted:
+            raise Exception("username was used in the past and cannot be reused")
+        raise Exception("username already in use elsewhere")
+
+    # Verify captcha
+    if get_setting("captcha_enabled", True):
+        if not captcha_uuid or not captcha_answer:
+            raise Exception("captcha information required")
+
+        if not decode_captcha(captcha_uuid, captcha_answer):
+            raise Exception("captcha incorrect")
+    
+    # Some final prep stuff
+    email_verified = not get_setting("email_verification", True)
+    if show_nsfw is None:
+        if current_app.config['CONTENT_WARNING']:
+            show_nsfw = 1
+        else:
+            show_nsfw = 0
+
+    # Create User object
+    new_user = User(
+        user_name=username,
+        title=username,
+        email=email,
+        verification_token=random_token(16),
+        verified=email_verified,
+        instance_id=1,
+        ip_address=user_ip,
+        banned=user_ip_banned() or user_cookie_banned(),
+        email_unread_sent=False,
+        referrer=session.get("Referer", ""),
+        alt_user_name=gibberish(random.randint(8, 20)),
+        font=get_font_preference(),
+        ip_address_country=user_country,
+        language_id=site.language_id,
+        hide_nsfw=abs(show_nsfw - 1),
+    )
+
+    new_user.set_password(password=password)
+    db.session.add(new_user)
+    db.session.commit()
+
+    # Start building response
+    resp = dict()
+
+    # Handle email verification if needed
+    if not email_verified and get_setting("email_verification", True):
+        send_verification_email(new_user)
+        resp["verify_email_sent"] = True
+    else:
+        resp["verify_email_sent"] = False
+
+    # Handle application creation
+    if site.registration_mode == "RequireApplication" and site.application_question:
+        create_registration_application(new_user, answer)
+        resp["registration_created"] = True
+    else:
+        resp["registration_created"] = False
+
+    # Finalize user creation if possible
+    if email_verified and not new_user.waiting_for_approval():
+        finalize_user_setup(new_user)
+        resp["jwt"] = new_user.encode_jwt_token()
+    else:
+        resp["jwt"] = None
+
+    return resp        
 
 
 def get_user_captcha():
@@ -1335,3 +1504,213 @@ def post_user_activity_alert(auth, data, subscribe = True):
 
 def post_user_activity_alert_delete(auth, data):
     return post_user_activity_alert(auth, data, subscribe=False)
+
+def get_user_block_list_all(auth, data):
+    page = data["page"] if "page" in data else 1
+    limit = data["limit"] if "limit" in data else 20
+
+    user_id = authorise_api_user(auth)
+
+    # Blocked people
+    blocked_users = User.query.filter_by(deleted=False).join(UserBlock, UserBlock.blocked_id == User.id). \
+        filter(UserBlock.blocker_id == user_id).order_by(User.user_name)
+    blocked_users = blocked_users.paginate(page=page, per_page=limit, error_out=False)
+    next_page = str(blocked_users.next_num) if blocked_users.next_num else None
+
+    # Blocked communities
+    blocked_communities = Community.query.join(CommunityBlock, CommunityBlock.community_id == Community.id). \
+        filter(CommunityBlock.user_id == user_id).order_by(Community.title)
+    blocked_communities = blocked_communities.paginate(page=page, per_page=limit, error_out=False)
+    if not next_page:
+        next_page = str(blocked_communities.next_num) if blocked_communities.next_num else None
+
+    # Blocked domains
+    blocked_domains = Domain.query.join(DomainBlock, DomainBlock.domain_id == Domain.id). \
+        filter(DomainBlock.user_id == user_id).order_by(Domain.name)
+    blocked_domains = blocked_domains.paginate(page=page, per_page=limit, error_out=False)
+    if not next_page:
+        next_page = str(blocked_domains.next_num) if blocked_domains.next_num else None
+
+    # Blocked instances
+    blocked_instances = Instance.query.join(InstanceBlock, InstanceBlock.instance_id == Instance.id). \
+        filter(InstanceBlock.user_id == user_id).order_by(Instance.domain)
+    blocked_instances = blocked_instances.paginate(page=page, per_page=limit, error_out=False)
+    if not next_page:
+        next_page = str(blocked_instances.next_num) if blocked_instances.next_num else None
+
+    # Blocked flair
+    blocked_flair = CommunityFlair.query.join(CommunityFlairBlock,
+                                              CommunityFlairBlock.community_flair_id == CommunityFlair.id). \
+                                                filter(CommunityFlairBlock.user_id == user_id). \
+                                                    order_by(CommunityFlair.flair)
+    blocked_flair = blocked_flair.paginate(page=page, per_page=limit, error_out=False)
+    if not next_page:
+        next_page = str(blocked_flair.next_num) if blocked_flair.next_num else None
+
+    resp = {"next_page": next_page}
+
+    user_list = []
+    community_list = []
+    domain_list = []
+    instance_list = []
+    flair_list = []
+
+    for user in blocked_users:
+        user_list.append(user_view(user=user, variant=2, user_id=user_id))
+    for comm in blocked_communities:
+        community_list.append(community_view(community=comm, variant=2, user_id=user_id))
+    for domain in blocked_domains:
+        domain_list.append(domain_view(domain=domain, variant=1, user_id=user_id))
+    for instance in blocked_instances:
+        instance_list.append(instance_view(instance=instance, variant=1))
+    for flair in blocked_flair:
+        flair_list.append(flair_view(flair=flair))
+
+    resp["users"] = user_list
+    resp["communities"] = community_list
+    resp["domains"] = domain_list
+    resp["instances"] = instance_list
+    resp["flair"] = flair_list
+
+    return resp
+
+
+def post_user_filter(auth, data):
+    title = data["title"]
+    filter_home = data["filter_home"]
+    filter_posts = data["filter_posts"]
+    filter_replies = data["filter_replies"]
+    hide_type = data["hide_type"]
+    hide_int = 1
+    expire_after = data["expire_after"]
+    keywords = data["keywords"]
+
+    user = authorise_api_user(auth, return_type='model')
+    user_id = user.id
+
+    if hide_type == "Transparent":
+        hide_int = 0
+
+    new_filter = Filter(title=title,
+                        filter_home=filter_home,
+                        filter_posts=filter_posts,
+                        filter_replies=filter_replies,
+                        hide_type=hide_int,
+                        expire_after=expire_after,
+                        keywords=keywords,
+                        user_id=user_id)
+
+    db.session.add(new_filter)
+    db.session.commit()
+    cache.delete_memoized(user_filters_home, user_id)
+    cache.delete_memoized(user_filters_posts, user_id)
+    cache.delete_memoized(user_filters_replies, user_id)
+    cache.delete_memoized(filtered_out_communities, user)
+
+    return filter_view(new_filter, variant=1)
+
+
+def put_user_filter(auth, data):
+    user = authorise_api_user(auth, return_type='model')
+    user_id = user.id
+
+    filter_id = data["filter_id"]
+    filter = Filter.query.get(filter_id)
+
+    if not filter:
+        raise Exception("filter does not exist")
+
+    if not filter.user_id == user_id:
+        raise Exception("incorrect_login")
+
+    title = data["title"] if "title" in data else filter.title
+    filter_home = data["filter_home"] if "filter_home" in data else filter.filter_home
+    filter_posts = data["filter_posts"] if "filter_posts" in data else filter.filter_posts
+    filter_replies = data["filter_replies"] if "filter_replies" in data else filter.filter_replies
+    expire_after = data["expire_after"] if "expire_after" in data else filter.expire_after
+    keywords = data["keywords"] if "keywords" in data else filter.keywords
+
+    if "hide_type" in data:
+        if data["hide_type"] == "Transparent":
+            hide_int = 0
+        else:
+            hide_int = 1
+    else:
+        hide_int = filter.hide_type
+
+    filter.title = title
+    filter.filter_home = filter_home
+    filter.filter_posts = filter_posts
+    filter.filter_replies = filter_replies
+    filter.expire_after = expire_after
+    filter.hide_type = hide_int
+    filter.keywords = keywords
+
+    db.session.commit()
+    cache.delete_memoized(user_filters_home, user_id)
+    cache.delete_memoized(user_filters_posts, user_id)
+    cache.delete_memoized(user_filters_replies, user_id)
+    cache.delete_memoized(filtered_out_communities, user)
+
+    return filter_view(filter, variant=1)
+
+
+def post_user_filter_delete(auth, data):
+    user = authorise_api_user(auth, return_type='model')
+    user_id = user.id
+
+    filter_id = data["filter_id"]
+    filter = Filter.query.get(filter_id)
+
+    if not filter:
+        raise Exception("filter does not exist")
+
+    if not filter.user_id == user_id:
+        raise Exception("incorrect_login")
+
+    db.session.delete(filter)
+    db.session.commit()
+    cache.delete_memoized(user_filters_home, user_id)
+    cache.delete_memoized(user_filters_posts, user_id)
+    cache.delete_memoized(user_filters_replies, user_id)
+    cache.delete_memoized(filtered_out_communities, user)
+
+    return
+
+
+def get_user_filter(auth, data):
+    user_id = authorise_api_user(auth)
+
+    filter_id = data["filter_id"]
+    filter = Filter.query.get(filter_id)
+
+    if not filter:
+        raise Exception("filter does not exist")
+
+    if not filter.user_id == user_id:
+        raise Exception("incorrect_login")
+
+    return filter_view(filter, variant=1)
+
+
+def get_user_filter_list(auth, data):
+    page = data["page"] if "page" in data else 1
+    limit = data["limit"] if "limit" in data else 20
+
+    user_id = authorise_api_user(auth)
+
+    filters = Filter.query.filter_by(user_id=user_id).order_by(Filter.title)
+
+    filters = filters.paginate(page=page, per_page=limit, error_out=False)
+    next_page = str(filters.next_num) if filters.next_num else None
+
+    filter_list = []
+
+    for filter_item in filters:
+        filter_list.append(filter_view(filter=filter_item, variant=1))
+
+    resp = dict()
+    resp["filters"] = filter_list
+    resp["next_page"] = next_page
+
+    return resp

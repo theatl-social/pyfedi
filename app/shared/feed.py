@@ -12,38 +12,14 @@ from app import db, cache, celery
 from app.activitypub.signature import send_post_request, default_context, RsaKeys
 from app.activitypub.util import find_actor_or_create, make_image_sizes
 from app.constants import *
-from app.models import (
-    User,
-    Feed,
-    FeedMember,
-    FeedItem,
-    Community,
-    FeedJoinRequest,
-    CommunityMember,
-    CommunityJoinRequest,
-    Instance,
-    File,
-    NotificationSubscription,
-)
+from app.models import User, Feed, FeedMember, FeedItem, Community, FeedJoinRequest, CommunityMember, \
+    CommunityJoinRequest, Instance, File, NotificationSubscription
 from app.shared.tasks import task_selector
 from app.shared.community import leave_community
 from app.shared.upload import process_upload
-from app.utils import (
-    authorise_api_user,
-    feed_membership,
-    get_request,
-    menu_subscribed_feeds,
-    joined_communities,
-    community_membership,
-    gibberish,
-    get_task_session,
-    instance_banned,
-    menu_instance_feeds,
-    piefed_markdown_to_lemmy_markdown,
-    markdown_to_html,
-    is_image_url,
-    render_template,
-)
+from app.utils import authorise_api_user, feed_membership, get_request, menu_subscribed_feeds, joined_communities, \
+    community_membership, gibberish, get_task_session, instance_banned, menu_instance_feeds, \
+    piefed_markdown_to_lemmy_markdown, markdown_to_html, is_image_url, render_template
 
 
 def join_feed(actor, user_id, src=SRC_WEB):
@@ -793,6 +769,7 @@ def existing_communities(feed_id: int) -> List:
         text("SELECT community_id FROM feed_item WHERE feed_id = :feed_id"),
         {"feed_id": feed_id},
     ).scalars()
+
 
 
 

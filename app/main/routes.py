@@ -6,7 +6,6 @@ from random import randint
 
 import flask
 from markupsafe import Markup
-from pyld import jsonld
 from sqlalchemy import or_, and_, func
 from ua_parser import parse as uaparse
 
@@ -22,7 +21,7 @@ from app.constants import SUBSCRIPTION_PENDING, SUBSCRIPTION_MEMBER, SUBSCRIPTIO
 from app.email import send_email, send_registration_approved_email
 from app.inoculation import inoculation
 from app.main import bp
-from flask import g, flash, request, current_app, url_for, redirect, make_response, jsonify, send_file, abort
+from flask import g, flash, request, current_app, url_for, redirect, make_response, jsonify, send_file, send_from_directory, abort
 from flask_login import current_user
 from flask_babel import _
 from sqlalchemy import bindparam, desc, text
@@ -33,6 +32,7 @@ from app.main.util import sidebar_active_communities, sidebar_new_instances, sid
 from app.shared.tasks.maintenance import refresh_instance_chooser
 from app.translation import LibreTranslateAPI
 from app.utils import render_template, get_setting, request_etag_matches, return_304, blocked_domains, \
+    site_last_active, \
     ap_datetime, shorten_string, user_filters_home, \
     joined_communities, moderating_communities, markdown_to_html, \
     blocked_or_banned_instances, communities_banned_from, topic_tree, recently_upvoted_posts, recently_downvoted_posts, \
@@ -93,7 +93,7 @@ def index(sort=None, view_filter=None):
             view_filter = 'subscribed' if current_user.is_authenticated else 'popular'
 
     # If nothing has changed since their last visit, return HTTP 304
-    current_etag = f"{sort}_{view_filter}_{hash(str(g.site.last_active))}"
+    current_etag = f"{sort}_{view_filter}_{site_last_active()}"
     if current_user.is_anonymous and request_etag_matches(current_etag):
         return return_304(current_etag)
 
@@ -109,6 +109,7 @@ def index(sort=None, view_filter=None):
 
 def home_page(sort, view_filter, page, result_id, low_bandwidth, tag):
 
+    current_etag = f"{sort}_{view_filter}_{site_last_active()}"
     page_length = 20 if low_bandwidth else current_app.config['PAGE_LENGTH']
 
     if current_user.is_authenticated and current_user.page_length and current_user.page_length < page_length:
@@ -206,7 +207,7 @@ def home_page(sort, view_filter, page, result_id, low_bandwidth, tag):
 
     if current_user.is_anonymous:
         rss_feed = [
-            (_("Local posts"), "index/feed/local"),
+            (_('Local posts'), 'index/feed/local'),
         ]
     else:
         rss_feed = [
@@ -224,7 +225,7 @@ def home_page(sort, view_filter, page, result_id, low_bandwidth, tag):
                                              communities_banned_from_list=communities_banned_from_list,
                                              SUBSCRIPTION_PENDING=SUBSCRIPTION_PENDING,
                                              SUBSCRIPTION_MEMBER=SUBSCRIPTION_MEMBER,
-                                             etag=f"{sort}_{view_filter}_{hash(str(g.site.last_active))}",
+                                             etag=current_etag,
                                              instance_stickies=instance_stickies,
                                              content_filters=content_filters, sort=sort, view_filter=view_filter,
                                              reported_posts=reported_posts(user_id, user_id in g.admin_ids),
@@ -242,7 +243,7 @@ def home_page(sort, view_filter, page, result_id, low_bandwidth, tag):
                                recently_downvoted=recently_downvoted, new_instances=instances,
                                communities_banned_from_list=communities_banned_from_list,
                                SUBSCRIPTION_PENDING=SUBSCRIPTION_PENDING, SUBSCRIPTION_MEMBER=SUBSCRIPTION_MEMBER,
-                               etag=f"{sort}_{view_filter}_{hash(str(g.site.last_active))}", next_url=next_url,
+                               etag=current_etag, next_url=next_url,
                                prev_url=prev_url, instance_stickies=instance_stickies,
                                title=f"{g.site.name} - {g.site.description}",
                                description=shorten_string(html_to_text(g.site.sidebar), 150),
@@ -260,7 +261,7 @@ def home_page(sort, view_filter, page, result_id, low_bandwidth, tag):
                                tags=hashtags_recent(content_filters),
                                ))
     if current_user.is_anonymous:
-        resp.headers.set('ETag', f"{sort}_{view_filter}_{hash(str(g.site.last_active))}")
+        resp.headers.set('ETag', current_etag)
         resp.headers.set('Vary', 'Accept, Accept-Language')
         resp.headers.set('Cache-Control', 'public, max-age=60')
     else:
@@ -315,6 +316,7 @@ def list_communities():
     nsfw = request.args.get('nsfw', 'all')
     page = request.args.get('page', 1, type=int)
     instance = request.args.get('instance', '')
+    faves = request.args.get('faves', '')   # favourite communities. Using a cute name to avoid name conflict with the favourite_communities function.
     low_bandwidth = request.cookies.get('low_bandwidth', '0') == '1'
     sort_by = request.args.get('sort_by', 'post_reply_count desc')
 
@@ -436,6 +438,8 @@ def list_communities():
         filtered_out_community_ids = filtered_out_communities(current_user)
         if len(filtered_out_community_ids):
             communities = communities.filter(Community.id.not_in(filtered_out_community_ids))
+        if faves:
+            communities = communities.filter(Community.id.in_(favorite_communities(current_user.id)))
 
     else:
         communities = communities.filter(Community.nsfl == False)
@@ -489,6 +493,7 @@ def list_communities():
         "hide_nsfw": hide_nsfw,
         "create_admin_only": create_admin_only,
         "is_admin": is_admin,
+        "faves": faves
     })
 
     return render_template('list_communities.html', **context)
@@ -775,8 +780,6 @@ And if you want to add your score to the database to help your fellow Bookworms 
 
     r = User.query.get(1)
 
-    jsonld.set_document_loader(jsonld.requests_document_loader(timeout=5))
-
     ld = LDSignature.create_signature(json, r.private_key, r.public_url() + '#main-key')
     json.update(ld)
 
@@ -879,8 +882,8 @@ def feeds_menu():
 
 @bp.route('/share', methods=['GET', 'POST'])
 def share():
-    url = request.args.get('url')
-    url = remove_tracking_from_link(url.strip())
+    url = request.args.get('url') or request.args.get('text')
+    url = remove_tracking_from_link(url.strip()) if url else None
     form = ShareLinkForm()
     form.which_community.choices = possible_communities()
     if form.validate_on_submit():
@@ -1137,6 +1140,14 @@ def service_worker():
     return response
 
 
+@bp.route('/favicon.ico', methods=['GET'])
+def favicon():
+    # Some browsers and a lot of bots request /favicon.ico at the root regardless of the <link rel="icon"> tags in base.html.
+    if g.site.logo_16 and g.site.logo_16.startswith('/static/'):    # Serve the custom logo when one is set, fall back to a default favicon.ico if not.
+        return send_from_directory(current_app.static_folder, g.site.logo_16[len('/static/'):])
+    return send_from_directory(os.path.join(current_app.static_folder, 'images'), 'favicon.ico')
+
+
 # intercept requests for the PWA manifest.json and provide platform specific ones
 @bp.route('/manifest.json', methods=['GET'])
 @bp.route('/static/manifest.json', methods=['GET'])
@@ -1241,7 +1252,7 @@ def explore():
 def index_rss(feed_type=None):
 
     # If nothing has changed since their last visit, return HTTP 304
-    current_etag = f"home_{hash(g.site.last_active)}"
+    current_etag = f"home_{site_last_active()}"
     if request_etag_matches(current_etag):
         return return_304(current_etag, 'application/rss+xml')
 
@@ -1323,7 +1334,7 @@ def index_rss(feed_type=None):
 
     response = make_response(feed.create_feed(posts, server_url))
     response.headers.set('Content-Type', 'application/rss+xml')
-    response.headers.add_header('ETag', f"home_{hash(g.site.last_active)}")
+    response.headers.add_header('ETag', current_etag)
     response.headers.add_header('Cache-Control', f'public, max-age={calculate_rss_cache_timeout(posts)}')
     return response
 
@@ -1360,8 +1371,8 @@ def statistics(software=''):
                 }
 
     instances = instances.paginate(page=page, per_page=100 if not low_bandwidth else 50, error_out=False)
-    next_url = url_for('main.modlog', page=instances.next_num, **arg_dict) if instances.has_next else None
-    prev_url = url_for('main.modlog', page=instances.prev_num, **arg_dict) if instances.has_prev and page != 1 else None
+    next_url = url_for('main.statistics', page=instances.next_num, **arg_dict) if instances.has_next else None
+    prev_url = url_for('main.statistics', page=instances.prev_num, **arg_dict) if instances.has_prev and page != 1 else None
 
     response = make_response(render_template('statistics.html', title=title, instances=instances,
                                              next_url=next_url, prev_url=prev_url, software=software))
@@ -1457,6 +1468,9 @@ def my_year_in_review(year):
 @bp.route('/webhook', methods=['POST'])
 @limiter.limit("60 per 1 minutes", methods=['POST'])
 def receive_webhook():
+    if not current_app.config["ENABLE_WEBHOOK_ROUTE"]:
+        abort(404)
+
     payload = request.get_json()
 
     if not payload:

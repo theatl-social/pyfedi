@@ -23,6 +23,7 @@ import httpx
 from authlib.integrations.flask_client import OAuth
 
 from config import Config
+from app.jsonld_loader import JsonLdLoader
 
 
 def get_locale():
@@ -83,6 +84,7 @@ oauth = OAuth()
 redis_client = None  # Will be initialized in create_app()
 rest_api = Api()
 app_bcrypt = Bcrypt()
+jsonld_loader = JsonLdLoader()
 
 
 class StripCookieVaryForAnonymous:
@@ -245,6 +247,8 @@ def create_app(config_class=Config):
     )  # registered before the after_request in pyfedi.py, so it runs after it
     limiter.init_app(app)
     app_bcrypt.init_app(app)
+    jsonld_loader.init_app(app)  # serve bundled JSON-LD contexts locally, cache remote ones
+
     # Celery configuration.
     #
     # This deliberately does NOT do `celery.conf.update(app.config)`. That bulk
@@ -292,9 +296,11 @@ def create_app(config_class=Config):
 
     # Initialize redis_client
     global redis_client
-    from app.utils import get_redis_connection
+    from app.utils import get_redis_connection, get_notable_accounts
 
     redis_client = get_redis_connection(app.config["CACHE_REDIS_URL"])
+
+    app.notable = get_notable_accounts()
 
     oauth.init_app(app)
     if app.config["GOOGLE_OAUTH_CLIENT_ID"]:
@@ -369,6 +375,9 @@ def create_app(config_class=Config):
 
     app.register_blueprint(feed_bp)
 
+    from app.blocklist import bp as blocklist_bp
+    app.register_blueprint(blocklist_bp)
+
     from app.instance import bp as instance_bp
 
     app.register_blueprint(instance_bp)
@@ -411,12 +420,14 @@ def create_app(config_class=Config):
         private_message_bp,
         admin_bp,
         private_admin_bp,
+        blocklist_bp,
     )
 
     rest_api.register_blueprint(site_bp)
     rest_api.register_blueprint(misc_bp)
     rest_api.register_blueprint(comm_bp)
     rest_api.register_blueprint(feed_bp)
+    rest_api.register_blueprint(blocklist_bp)
     rest_api.register_blueprint(topic_bp)
     rest_api.register_blueprint(user_bp)
     rest_api.register_blueprint(reply_bp)

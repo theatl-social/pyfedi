@@ -19,131 +19,40 @@ from sqlalchemy import desc, or_, text, func
 
 from app import db, cache, celery, limiter
 from app.activitypub import bp
-from app.activitypub.signature import (
-    HttpSignature,
-    VerificationError,
-    VerificationFormatError,
-    default_context,
-    LDSignature,
-    send_post_request,
-)
-from app.activitypub.util import (
-    users_total,
-    active_half_year,
-    active_month,
-    local_posts,
-    local_comments,
-    post_to_activity,
-    find_actor_or_create_cached,
-    find_liked_object,
-    lemmy_site_data,
-    is_activitypub_request,
-    delete_post_or_comment,
-    community_members,
-    create_post,
-    create_post_reply,
-    update_post_reply_from_activity,
-    update_post_from_activity,
-    undo_vote,
-    post_to_page,
-    find_reported_object,
-    process_report,
-    ensure_domains_match,
-    resolve_remote_post,
-    refresh_community_profile,
-    comment_model_to_json,
-    restore_post_or_comment,
-    ban_user,
-    unban_user,
-    log_incoming_ap,
-    find_community,
-    site_ban_remove_data,
-    community_ban_remove_data,
-    verify_object_from_source,
-    post_replies_for_ap,
-    is_vote,
-    find_instance_id,
-    resolve_remote_post_from_search,
-    proactively_delete_content,
-    process_quote_boost,
-    object_has_missing_fields,
-    find_microblogging_community,
-    process_microblog_announce,
-)
+from app.activitypub.signature import HttpSignature, VerificationError, VerificationFormatError, default_context, LDSignature, \
+    send_post_request
+from app.activitypub.util import users_total, active_half_year, active_month, local_posts, local_comments, \
+    post_to_activity, find_actor_or_create_cached, find_liked_object, \
+    lemmy_site_data, is_activitypub_request, delete_post_or_comment, community_members, \
+    create_post, create_post_reply, update_post_reply_from_activity, \
+    update_post_from_activity, undo_vote, post_to_page, find_reported_object, \
+    process_report, ensure_domains_match, resolve_remote_post, refresh_community_profile, \
+    comment_model_to_json, restore_post_or_comment, ban_user, unban_user, \
+    log_incoming_ap, find_community, site_ban_remove_data, community_ban_remove_data, verify_object_from_source, \
+    post_replies_for_ap, is_vote, find_instance_id, resolve_remote_post_from_search, proactively_delete_content, \
+    process_quote_boost, object_has_missing_fields, find_microblogging_community, process_microblog_announce, \
+    _activitypub_response, _local_blocklist_or_404
+from app.blocklist.routes import show_blocklist
 from app.community.routes import show_community
 from app.community.util import send_to_remote_instance, send_to_remote_instance_fast
 from app.constants import *
 from app.feed.routes import show_feed
-from app.models import (
-    User,
-    Community,
-    CommunityJoinRequest,
-    CommunityMember,
-    CommunityBan,
-    ActivityPubLog,
-    Post,
-    PostReply,
-    Instance,
-    AllowedInstances,
-    BannedInstances,
-    utcnow,
-    Site,
-    Notification,
-    ChatMessage,
-    Conversation,
-    UserFollower,
-    UserBlock,
-    Poll,
-    PollChoice,
-    Feed,
-    FeedItem,
-    FeedMember,
-    FeedJoinRequest,
-    IpBan,
-    ActivityBatch,
-    InstanceBan,
-    UserFollowRequest,
-)
+from app.models import User, Community, CommunityJoinRequest, CommunityMember, CommunityBan, ActivityPubLog, Post, \
+    PostReply, Instance, AllowedInstances, BannedInstances, utcnow, Site, Notification, \
+    ChatMessage, Conversation, UserFollower, UserBlock, Poll, PollChoice, Feed, FeedItem, FeedMember, FeedJoinRequest, \
+    IpBan, ActivityBatch, InstanceBan, UserFollowRequest, Blocklist, BlocklistItem, BlocklistMember, BlocklistJoinRequest
 from app.post.routes import continue_discussion, show_post
 from app.shared.tasks import task_selector
 from app.shared.voting import vote_quota_exceeded
 from app.user.routes import show_profile
-from app.utils import (
-    gibberish,
-    get_setting,
-    community_membership,
-    ap_datetime,
-    ip_address,
-    can_downvote,
-    can_upvote,
-    can_create_post,
-    awaken_dormant_instance,
-    shorten_string,
-    can_create_post_reply,
-    sha256_digest,
-    community_moderators,
-    html_to_text,
-    add_to_modlog,
-    instance_banned,
-    get_redis_connection,
-    feed_membership,
-    get_task_session,
-    patch_db_session,
-    blocked_phrases,
-    orjson_response,
-    moderating_communities,
-    joined_communities,
-    moderating_communities_ids,
-    moderating_communities_ids_all_users,
-    publish_sse_event,
-    blocked_users,
-    block_honey_pot,
-    instance_allowed,
-    requestor_domain,
-    markdown_to_html,
-    allowlist_html,
-    pause_federation_key,
-)
+from app.utils import gibberish, get_setting, community_membership, ap_datetime, ip_address, can_downvote, \
+    can_upvote, can_create_post, awaken_dormant_instance, shorten_string, can_create_post_reply, sha256_digest, \
+    community_moderators, html_to_text, add_to_modlog, instance_banned, get_redis_connection, \
+    feed_membership, get_task_session, patch_db_session, \
+    blocked_phrases, orjson_response, moderating_communities, joined_communities, moderating_communities_ids, \
+    moderating_communities_ids_all_users, publish_sse_event, blocked_users, block_honey_pot, instance_allowed, \
+    requestor_domain, markdown_to_html, allowlist_html, blocklist_membership, activity_is_type, \
+    pause_federation_key
 
 
 @bp.route("/testredis")
@@ -165,122 +74,123 @@ def webfinger():
     # domain from the User-Agent, which is client-controlled, so this is a
     # politeness/exposure-reduction gate, not an authentication control.
     if requesting_domain := requestor_domain():
-        if not hasattr(g, "site"):
+        if not hasattr(g, 'site'):
             g.site = db.session.query(Site).get(1)
-        if get_setting("use_allowlist") and g.site.allowlist_mode == ALLOWLIST_INTENSE:
+        if get_setting('use_allowlist') and g.site.allowlist_mode == ALLOWLIST_INTENSE:
             if not instance_allowed(requesting_domain):
                 abort(403)
-
-    if request.args.get("resource"):
-        feed = False
-        query = request.args.get("resource", "")  # acct:alice@tada.club
-        if "acct:" in query:
-            actor = query.split(":")[1].split("@")[0]  # alice
-            if actor.startswith("~"):
-                feed = True
-                actor = actor[1:]
-        elif "https:" in query or "http:" in query:
-            actor = query.split("/")[-1]
         else:
-            return "Webfinger regex failed to match"
+            if instance_banned(requesting_domain):
+                abort(403)
 
-        # special case: instance actor
-        if actor == current_app.config["SERVER_NAME"]:
-            webfinger_data = {
-                "subject": f"acct:{actor}@{current_app.config['SERVER_NAME']}",
-                "aliases": [f"{current_app.config['SERVER_URL']}/actor"],
-                "links": [
-                    {
-                        "rel": "http://webfinger.net/rel/profile-page",
-                        "type": "text/html",
-                        "href": f"{current_app.config['SERVER_URL']}/about",
-                    },
-                    {
-                        "rel": "self",
-                        "type": "application/activity+json",
-                        "href": f"{current_app.config['SERVER_URL']}/actor",
-                    },
-                ],
-            }
-            resp = jsonify(webfinger_data)
-            resp.content_type = "application/jrd+json"
-            resp.headers.set("Cache-Control", "public, max-age=15")
-            resp.headers.add_header("Access-Control-Allow-Origin", "*")
-            return resp
+    if request.args.get('resource'):
+        return process_webfinger_request(request.args.get('resource'))
+    else:
+        abort(404)
 
-        object = None
-        if not feed:
-            # look for the User first, then the Community, then the Feed that matches
-            type = "Person"
-            object = (
-                User.query.filter(
-                    or_(
-                        func.lower(User.user_name) == actor.strip().lower(),
-                        func.lower(User.alt_user_name) == actor.strip().lower(),
-                    )
-                )
-                .filter_by(deleted=False, banned=False, ap_id=None)
-                .first()
-            )
-            if object is None:
-                profile_id = (
-                    f"{current_app.config['SERVER_URL']}/c/{actor.strip().lower()}"
-                )
-                object = Community.query.filter_by(
-                    ap_profile_id=profile_id, ap_id=None, local_only=False
-                ).first()
-                type = "Group"
-                if object is None:
-                    object = Feed.query.filter_by(
-                        name=actor.strip(), ap_id=None
-                    ).first()
-                    type = "Feed"
-        else:
-            object = Feed.query.filter_by(name=actor.strip(), ap_id=None).first()
-            type = "Feed"
 
-        if object is None:
-            return ""
+@cache.memoize(timeout=60)
+def process_webfinger_request(resource):
 
+    feed = False
+    blocklist = False
+    query = resource  # acct:alice@tada.club
+    if 'acct:' in query:
+        actor = query.split(':')[1].split('@')[0]  # alice
+        if actor.startswith('~'):
+            feed = True
+            actor = actor[1:]
+        elif actor.startswith('%'):
+            blocklist = True
+            actor = actor[1:]
+    elif 'https:' in query or 'http:' in query:
+        actor = query.split('/')[-1]
+    else:
+        return 'Webfinger regex failed to match'
+
+    # special case: instance actor
+    if actor == current_app.config['SERVER_NAME']:
         webfinger_data = {
-            "subject": f"acct:{actor.strip()}@{current_app.config['SERVER_NAME']}",
-            "aliases": [object.public_url()],
+            "subject": f"acct:{actor}@{current_app.config['SERVER_NAME']}",
+            "aliases": [f"{current_app.config['SERVER_URL']}/actor"],
             "links": [
                 {
                     "rel": "http://webfinger.net/rel/profile-page",
                     "type": "text/html",
-                    "href": object.public_url(),
+                    "href": f"{current_app.config['SERVER_URL']}/about"
                 },
                 {
                     "rel": "self",
                     "type": "application/activity+json",
-                    "href": object.public_url(),
-                    "properties": {"https://www.w3.org/ns/activitystreams#type": type},
-                },
-            ],
+                    "href": f"{current_app.config['SERVER_URL']}/actor",
+                }
+            ]
         }
-        if isinstance(object, User):
-            webfinger_data["links"].append(
-                {
-                    "rel": "https://w3id.org/fep/3b86/Create",
-                    "template": f"{current_app.config['SERVER_URL']}/share?url="
-                    + "{object}",
-                }
-            )
-        elif isinstance(object, Community):
-            webfinger_data["links"].append(
-                {
-                    "rel": "https://w3id.org/fep/3b86/Follow",
-                    "template": "{object}/subscribe",
-                }
-            )
         resp = jsonify(webfinger_data)
-        resp.headers.add_header("Access-Control-Allow-Origin", "*")
-        resp.headers.set("Cache-Control", "public, max-age=15")
-        resp.content_type = "application/jrd+json"
+        resp.content_type = 'application/jrd+json'
+        resp.headers.set('Cache-Control', 'public, max-age=15')
+        resp.headers.add_header('Access-Control-Allow-Origin', '*')
         return resp
+
+    object = None
+    if blocklist:
+        object = Blocklist.query.filter_by(machine_name=actor.strip().lower(), ap_id=None).first()
+        type = 'Blocklist'
+    elif not feed:
+        # look for the User first, then the Community, then the Feed that matches
+        type = 'Person'
+        object = User.query.filter(
+            or_(func.lower(User.user_name) == actor.strip().lower(), func.lower(User.alt_user_name) == actor.strip().lower())).filter_by(deleted=False,
+                                                                                                 banned=False,
+                                                                                                 ap_id=None).first()
+        if object is None:
+            profile_id = f"{current_app.config['SERVER_URL']}/c/{actor.strip().lower()}"
+            object = Community.query.filter_by(ap_profile_id=profile_id, ap_id=None, local_only=False).first()
+            type = 'Group'
+            if object is None:
+                object = Feed.query.filter_by(name=actor.strip(), ap_id=None).first()
+                type = 'Feed'
     else:
-        abort(404)
+        object = Feed.query.filter_by(name=actor.strip(), ap_id=None).first()
+        type = 'Feed'
+
+    if object is None:
+        return ''
+
+    webfinger_data = {
+        "subject": f"acct:{actor.strip()}@{current_app.config['SERVER_NAME']}",
+        "aliases": [object.public_url()],
+        "links": [
+            {
+                "rel": "http://webfinger.net/rel/profile-page",
+                "type": "text/html",
+                "href": object.public_url()
+            },
+            {
+                "rel": "self",
+                "type": "application/activity+json",
+                "href": object.public_url(),
+                "properties": {
+                    "https://www.w3.org/ns/activitystreams#type": type
+                }
+            }
+        ]
+    }
+    if isinstance(object, User):
+        webfinger_data['links'].append({
+          "rel": "https://w3id.org/fep/3b86/Create",
+          "template": f"{current_app.config['SERVER_URL']}/share?url=" + '{object}'
+        })
+    elif isinstance(object, Community):
+        webfinger_data['links'].append({
+            "rel": "https://w3id.org/fep/3b86/Follow",
+            "template": "{object}/subscribe"
+        })
+    resp = jsonify(webfinger_data)
+    resp.headers.add_header('Access-Control-Allow-Origin', '*')
+    resp.headers.set('Cache-Control', 'public, max-age=15')
+    resp.content_type = 'application/jrd+json'
+    return resp
 
 
 
@@ -959,6 +869,9 @@ def shared_inbox():
         if "signature" in request_json:
             try:
                 LDSignature.verify_signature(request_json, actor.public_key)
+                # act only on what was verified: process the document rebuilt
+                # from the signed graph, not the raw JSON (see ap_vuln_fix/)
+                request_json = LDSignature.verified_document(request_json)
             except VerificationError as e:
                 log_incoming_ap(id, APLOG_NOTYPE, APLOG_FAILURE, saved_json, 'Could not verify LD signature: ' + str(e))
                 return '', 400
@@ -976,13 +889,15 @@ def shared_inbox():
             )
             return "", 400
 
-    if actor.instance_id:
-        actor.instance.last_seen = utcnow()
+    now_minute = utcnow().replace(second=0, microsecond=0)  # Only update instance stats once per minute, to reduce DB writes
+    if actor.instance_id and (actor.instance.last_seen is None or
+                              actor.instance.last_seen.replace(second=0, microsecond=0) != now_minute):
+        actor.instance.last_seen = now_minute
         actor.instance.dormant = False
         actor.instance.gone_forever = False
         actor.instance.failures = 0
-        actor.instance.ip_address = ip_address() if not bounced else ""
-    db.session.commit()
+        actor.instance.ip_address = ip_address() if not bounced else ''
+        db.session.commit()
 
     # When a user is deleted, the only way to be fairly sure they get deleted everywhere is to tell the whole fediverse.
     # Earlier check means this is only for users that already exist, processing it here means that http signature will have been verified
@@ -1164,28 +1079,18 @@ def process_inbox_request(request_json, store_ap_json):
                 id = request_json["id"]
                 actor_id = request_json["actor"]
                 if isinstance(actor_id, dict):  # Discourse does this
-                    actor_id = actor_id["id"]
-                feed = community = None
-                if (
-                    request_json["type"] == "Announce"
-                    or request_json["type"] == "Accept"
-                    or request_json["type"] == "Reject"
-                ):
-                    community = find_actor_or_create_cached(
-                        actor_id, community_only=True, create_if_not_found=False
-                    )
+                    actor_id = actor_id['id']
+                feed = community = user = blocklist = None
+                if request_json['type'] == 'Announce' or request_json['type'] == 'Accept' or request_json['type'] == 'Reject':
+                    community = find_actor_or_create_cached(actor_id, community_only=True, create_if_not_found=False)
                     if not community:
-                        feed = find_actor_or_create_cached(
-                            actor_id, feed_only=True, create_if_not_found=False
-                        )
-                    if not community and not feed:
-                        log_incoming_ap(
-                            id,
-                            APLOG_ANNOUNCE,
-                            APLOG_FAILURE,
-                            saved_json,
-                            "Actor was not a feed or a community",
-                        )
+                        feed = find_actor_or_create_cached(actor_id, feed_only=True, create_if_not_found=False)
+                        if not feed:
+                            blocklist = session.query(Blocklist).filter_by(ap_profile_id=actor_id.lower()).first()
+                            if not blocklist:
+                                user = find_actor_or_create_cached(actor_id, create_if_not_found=False)
+                    if not community and not feed and not user and not blocklist:
+                        log_incoming_ap(id, APLOG_ANNOUNCE, APLOG_FAILURE, saved_json, 'Actor was not a user, feed or a community')
                         return
                 else:
                     actor = find_actor_or_create_cached(actor_id)
@@ -1206,22 +1111,11 @@ def process_inbox_request(request_json, store_ap_json):
                                 "NodeBB Topic Management",
                             )
                             return
-                        elif (
-                            request_json["type"] == "Update"
-                            and "type" in request_json["object"]
-                        ):
-                            if request_json["object"]["type"] == "Group":
-                                community = (
-                                    actor  # process it same as Update/Group from Lemmy
-                                )
-                            elif request_json["object"]["type"] == "OrderedCollection":
-                                log_incoming_ap(
-                                    id,
-                                    APLOG_ADD,
-                                    APLOG_IGNORED,
-                                    saved_json,
-                                    "Follower count update from a.gup.pe",
-                                )
+                        elif request_json['type'] == 'Update' and 'type' in request_json['object']:
+                            if activity_is_type(request_json['object'], 'Group'):
+                                community = actor  # process it same as Update/Group from Lemmy
+                            elif activity_is_type(request_json['object'], 'OrderedCollection'):
+                                log_incoming_ap(id, APLOG_ADD, APLOG_IGNORED, saved_json, 'Follower count update from a.gup.pe')
                                 return
                             else:
                                 log_incoming_ap(
@@ -1309,6 +1203,35 @@ def process_inbox_request(request_json, store_ap_json):
                             process_inbox_request(
                                 fake_activity, store_ap_json
                             )  # Process the Announce (with single object) as normal
+                        return
+                    if blocklist:
+                        # Announce(Add) or Announce(Remove) from a remote blocklist that some of our users subscribe to.
+                        # The outer Announce was signed by the blocklist so the inner activity can be trusted, as long
+                        # as it only changes that blocklist.
+                        inner = request_json['object']
+                        if inner['type'] not in ('Add', 'Remove'):
+                            log_incoming_ap(id, APLOG_ANNOUNCE, APLOG_IGNORED, saved_json, f"Unexpected {inner['type']} from blocklist")
+                            return
+                        log_type = APLOG_ADD if inner['type'] == 'Add' else APLOG_REMOVE
+                        target = inner.get('target')
+                        target_id = target.get('id') if isinstance(target, dict) else target
+                        if not target_id or not blocklist.ap_following_url or target_id.lower() != blocklist.ap_following_url.lower():
+                            log_incoming_ap(id, log_type, APLOG_FAILURE, saved_json, 'Blocklist Add/Remove has wrong target')
+                            return
+                        object_id = inner['object'].get('id') if isinstance(inner['object'], dict) else inner['object']
+                        if inner['type'] == 'Add':
+                            blocked_user = find_actor_or_create_cached(object_id)
+                        else:
+                            blocked_user = find_actor_or_create_cached(object_id, create_if_not_found=False)
+                        if not blocked_user or not isinstance(blocked_user, User):
+                            log_incoming_ap(id, log_type, APLOG_FAILURE, saved_json, f'Could not find account {object_id}')
+                            return
+                        from app.shared.blocklist import add_to_blocklist, remove_from_blocklist
+                        if inner['type'] == 'Add':
+                            add_to_blocklist(blocklist, blocked_user.id, federate=False)
+                        else:
+                            remove_from_blocklist(blocklist, blocked_user.id, federate=False)
+                        log_incoming_ap(id, log_type, APLOG_SUCCESS, saved_json)
                         return
                     if not feed:
                         user = find_actor_or_create_cached(
@@ -1425,9 +1348,8 @@ def process_inbox_request(request_json, store_ap_json):
                                 community.last_active = utcnow()
                                 user.last_seen = utcnow()
                                 session.commit()
-                                cache.delete_memoized(
-                                    community_membership, user, community
-                                )
+                                cache.delete_memoized(community_membership, user, community)
+                                community.invalidate_following_instances()
                                 # send accept message to acknowledge the follow
                                 accept = {
                                     "@context": default_context(),
@@ -1518,6 +1440,27 @@ def process_inbox_request(request_json, store_ap_json):
                                 log_incoming_ap(
                                     id, APLOG_FOLLOW, APLOG_SUCCESS, saved_json
                                 )
+                        return
+                    elif isinstance(target, Blocklist):
+                        blocklist = target
+                        if not blocklist.is_local():
+                            log_incoming_ap(id, APLOG_FOLLOW, APLOG_FAILURE, saved_json, 'Follow request for remote blocklist received')
+                            return
+                        existing_member = session.query(BlocklistMember).filter_by(user_id=user.id, blocklist_id=blocklist.id).first()
+                        if not existing_member:
+                            session.add(BlocklistMember(user_id=user.id, blocklist_id=blocklist.id))
+                            blocklist.subscriptions_count = (blocklist.subscriptions_count or 0) + 1
+                            session.commit()
+                            cache.delete_memoized(blocklist_membership, user, blocklist)
+                        # send accept message to acknowledge the follow (also if they were already a member - maybe our previous Accept got lost)
+                        accept = {"@context": default_context(), "actor": blocklist.public_url(),
+                                  "to": [user.public_url()],
+                                  "object": {"actor": user.public_url(), "to": None, "object": blocklist.public_url(),
+                                             "type": "Follow", "id": follow_id},
+                                  "type": "Accept",
+                                  "id": f"{current_app.config['SERVER_URL']}/activities/accept/" + gibberish(32)}
+                        send_post_request(user.ap_inbox_url, accept, blocklist.private_key, f"{blocklist.public_url()}#main-key")
+                        log_incoming_ap(id, APLOG_FOLLOW, APLOG_SUCCESS, saved_json)
                         return
                     elif isinstance(target, User):
                         local_user = target
@@ -1767,6 +1710,12 @@ def process_inbox_request(request_json, store_ap_json):
                                     feed_membership, requestor_user, feed
                                 )
                             log_incoming_ap(id, APLOG_ACCEPT, APLOG_SUCCESS, saved_json)
+                    elif blocklist:
+                        # BlocklistMember was already created when the user subscribed, so the join request can be dropped
+                        session.query(BlocklistJoinRequest).filter_by(user_id=requestor_user.id, blocklist_id=blocklist.id).delete()
+                        session.commit()
+                        cache.delete_memoized(blocklist_membership, requestor_user, blocklist)
+                        log_incoming_ap(id, APLOG_ACCEPT, APLOG_SUCCESS, saved_json)
                     elif user:
                         join_request = (
                             session.query(UserFollowRequest)
@@ -1857,6 +1806,17 @@ def process_inbox_request(request_json, store_ap_json):
                                     feed_membership, requestor_user, feed
                                 )
                             session.commit()
+                            log_incoming_ap(id, APLOG_ACCEPT, APLOG_SUCCESS, saved_json)
+                        elif blocklist:
+                            session.query(BlocklistJoinRequest).filter_by(user_id=requestor_user.id, blocklist_id=blocklist.id).delete()
+                            existing_membership = session.query(BlocklistMember).filter_by(user_id=requestor_user.id, blocklist_id=blocklist.id).first()
+                            if existing_membership:
+                                session.delete(existing_membership)
+                                blocklist.subscriptions_count = max((blocklist.subscriptions_count or 1) - 1, 0)
+                            session.commit()
+                            from app.shared.blocklist import unapply_blocklist_from_user
+                            unapply_blocklist_from_user(blocklist.id, requestor_user.id)
+                            cache.delete_memoized(blocklist_membership, requestor_user, blocklist)
                             log_incoming_ap(id, APLOG_ACCEPT, APLOG_SUCCESS, saved_json)
                         elif user:
                             join_request = (
@@ -1978,24 +1938,12 @@ def process_inbox_request(request_json, store_ap_json):
                                 )
                                 return
 
-                        object_type = core_activity["object"]["type"]
-                        new_content_types = [
-                            "Page",
-                            "Article",
-                            "Link",
-                            "Note",
-                            "Question",
-                            "Event",
-                        ]
-                        if object_type in new_content_types:  # create or update a post
-                            process_new_content(
-                                user, community, store_ap_json, request_json, announced
-                            )
+                        new_content_types = ['Page', 'Article', 'Link', 'Note', 'Question', 'Event']
+                        if activity_is_type(core_activity['object'], new_content_types): # create or update a post
+                            process_new_content(user, community, store_ap_json, request_json, announced)
                             return
-                        elif (
-                            object_type == "Video"
-                        ):  # PeerTube: editing a video (mostly used to update post score)
-                            post = Post.get_by_ap_id(core_activity["object"]["id"])
+                        elif activity_is_type(core_activity['object'], 'Video'):  # PeerTube: editing a video (mostly used to update post score)
+                            post = Post.get_by_ap_id(core_activity['object']['id'])
                             if post:
                                 if user.id == post.user_id:
                                     update_post_from_activity(post, request_json)
@@ -2021,19 +1969,9 @@ def process_inbox_request(request_json, store_ap_json):
                                     "PeerTube post not found",
                                 )
                                 return
-                        elif (
-                            object_type == "Group" and core_activity["type"] == "Update"
-                        ):  # update community/category info
-                            if community.is_local() and not community.is_moderator(
-                                user
-                            ):
-                                log_incoming_ap(
-                                    id,
-                                    APLOG_CREATE,
-                                    APLOG_FAILURE,
-                                    saved_json,
-                                    "Comm edit by non-moderator",
-                                )
+                        elif activity_is_type(core_activity['object'], 'Group') and activity_is_type(core_activity, 'Update'):  # update community/category info
+                            if community.is_local() and not community.is_moderator(user):
+                                log_incoming_ap(id, APLOG_CREATE, APLOG_FAILURE, saved_json, 'Comm edit by non-moderator')
                             else:
                                 refresh_community_profile(
                                     community.id, core_activity["object"]
@@ -2046,13 +1984,7 @@ def process_inbox_request(request_json, store_ap_json):
                                         community, user, request_json
                                     )
                         else:
-                            log_incoming_ap(
-                                id,
-                                APLOG_CREATE,
-                                APLOG_FAILURE,
-                                saved_json,
-                                "Unacceptable type (create): " + object_type,
-                            )
+                            log_incoming_ap(id, APLOG_CREATE, APLOG_FAILURE, saved_json, f'Unacceptable type (create): {core_activity["object"]["type"]}')
                     return
 
                 if core_activity["type"] == "Delete":
@@ -2122,8 +2054,20 @@ def process_inbox_request(request_json, store_ap_json):
                                 f"Delete: cannot find {core_activity['object']['id']}",
                             )
                             return
-                    elif isinstance(core_activity["object"], str):
-                        ap_id = core_activity["object"]  # lemmy
+                    elif isinstance(core_activity['object'], dict) and core_activity['object']['type'] == 'Blocklist':
+                        blocklist = session.query(Blocklist).filter_by(ap_profile_id=core_activity['object']['id'].lower()).first()
+                        if blocklist is None:
+                            log_incoming_ap(id, APLOG_DELETE, APLOG_IGNORED, saved_json, f"Delete: cannot find {core_activity['object']['id']}")
+                            return
+                        if blocklist.is_local() or user is None or user.id != blocklist.user_id:
+                            log_incoming_ap(id, APLOG_DELETE, APLOG_FAILURE, saved_json, 'Delete rejected, request came from non-owner.')
+                            return
+                        from app.shared.blocklist import remove_blocklist_locally
+                        remove_blocklist_locally(blocklist)
+                        log_incoming_ap(id, APLOG_DELETE, APLOG_SUCCESS, saved_json, f"Delete: Blocklist {core_activity['object']['id']} deleted")
+                        return
+                    elif isinstance(core_activity['object'], str):
+                        ap_id = core_activity['object']  # lemmy
                     else:
                         ap_id = core_activity["object"]["id"]  # kbin
                     to_delete = find_liked_object(
@@ -2772,15 +2716,27 @@ def process_inbox_request(request_json, store_ap_json):
                                     "Remote Admin in banning one of our users from their site",
                                 )
                                 return
+                            auto_ban = False
                             if blocked.instance_id != blocker.instance_id:
-                                log_incoming_ap(
-                                    id,
-                                    APLOG_USERBAN,
-                                    APLOG_MONITOR,
-                                    request_json,
-                                    "Remote Admin is banning a user of a different instance from their site",
-                                )
-                                return
+                                reason = shorten_string(core_activity['summary'], 255) if 'summary' in core_activity else ''
+                                add_to_modlog('ban_user', actor=blocker, target_user=blocked, reason=reason,
+                                              link_text=blocked.display_name(), link=f'u/{blocked.link()}')
+                                log_incoming_ap(id, APLOG_USERBAN, APLOG_MONITOR, request_json,
+                                                'Remote Admin is banning a user of a different instance from their site')
+
+                                # Auto ban - see /admin/user/auto_ban
+                                accept_ban = False
+                                if blocker.instance_id in get_setting('auto_ban_instances', []):
+                                    if get_setting('auto_ban_instances_keywords', '').strip() == '':    # if no keywords specified, accept all bans
+                                        accept_ban = True
+                                    else:
+                                        for kw in get_setting('auto_ban_instances_keywords', '').split('\n'):
+                                            if kw.strip() != '' and kw.strip() in reason.lower():
+                                                accept_ban = True
+                                                break
+                                if not accept_ban:
+                                    return
+                                auto_ban = True
 
                             if not already_banned:
                                 blocked.banned = True
@@ -2789,6 +2745,19 @@ def process_inbox_request(request_json, store_ap_json):
                                 elif "endTime" in core_activity:
                                     blocked.ban_until = core_activity["endTime"]
                                 session.commit()
+
+                            if auto_ban and not already_banned:
+                                # Record which instance's ban triggered this, so a later Undo from that instance can reverse it
+                                existing_ban = session.query(InstanceBan).filter_by(user_id=blocked.id,
+                                                                                    instance_id=blocker.instance_id).first()
+                                if not existing_ban:
+                                    marker = InstanceBan(user_id=blocked.id, instance_id=blocker.instance_id)
+                                    if 'expires' in core_activity:
+                                        marker.banned_until = core_activity['expires']
+                                    elif 'endTime' in core_activity:
+                                        marker.banned_until = core_activity['endTime']
+                                    session.add(marker)
+                                    session.commit()
 
                             if remove_data:
                                 site_ban_remove_data(blocker.id, blocked)
@@ -2907,6 +2876,16 @@ def process_inbox_request(request_json, store_ap_json):
                             log_incoming_ap(
                                 id, APLOG_UNDO_FOLLOW, APLOG_SUCCESS, saved_json
                             )
+                            return
+                        if isinstance(target, Blocklist):
+                            blocklist = target
+                            member = session.query(BlocklistMember).filter_by(user_id=user.id, blocklist_id=blocklist.id).first()
+                            if member and not member.is_owner:
+                                session.delete(member)
+                                blocklist.subscriptions_count = max((blocklist.subscriptions_count or 1) - 1, 0)
+                                session.commit()
+                                cache.delete_memoized(blocklist_membership, user, blocklist)
+                            log_incoming_ap(id, APLOG_UNDO_FOLLOW, APLOG_SUCCESS, saved_json)
                             return
                         if isinstance(target, User):
                             local_user = target
@@ -3128,17 +3107,27 @@ def process_inbox_request(request_json, store_ap_json):
                                 )
                                 return
                             if unblocked.instance_id != unblocker.instance_id:
-                                log_incoming_ap(
-                                    id,
-                                    APLOG_USERBAN,
-                                    APLOG_MONITOR,
-                                    request_json,
-                                    "Remote Admin is unbanning a user of a different instance from their site",
-                                )
-                                current_app.logger.error(
-                                    "Remote Admin is unbanning a user of a different instance from their site: "
-                                    + str(request_json)
-                                )
+                                # Only reverse the ban if it was auto-applied because of this instance (see /admin/user/auto_ban) -
+                                # also don't let a remote instance unban someone our own admins banned
+                                auto_ban_marker = session.query(InstanceBan).filter_by(user_id=unblocked.id,
+                                                                                       instance_id=unblocker.instance_id).first()
+                                if auto_ban_marker:
+                                    session.delete(auto_ban_marker)
+                                    unblocked.banned = False
+                                    unblocked.ban_until = None
+                                    session.commit()
+                                    reason = shorten_string(core_activity['object']['summary'], 255) \
+                                        if 'summary' in core_activity['object'] else ''
+                                    add_to_modlog('unban_user', actor=unblocker, target_user=unblocked, reason=reason,
+                                                  link_text=unblocked.display_name(), link=f'u/{unblocked.link()}')
+                                    log_incoming_ap(id, APLOG_USERBAN, APLOG_SUCCESS, saved_json,
+                                                    'Auto-ban reversed by the instance that issued the ban')
+                                else:
+                                    log_incoming_ap(id, APLOG_USERBAN, APLOG_MONITOR, request_json,
+                                                    'Remote Admin is unbanning a user of a different instance from their site')
+                                    current_app.logger.error(
+                                        'Remote Admin is unbanning a user of a different instance from their site: ' + str(
+                                            request_json))
                                 return
 
                             unblocked.banned = False
@@ -3300,29 +3289,17 @@ def announce_activity_to_followers(
         instances = community.following_instances(include_dormant=True)
 
     send_async = []
+    batched = []
     for instance in instances:
         # awaken dormant instances if they've been sleeping for long enough to be worth trying again
         awaken_dormant_instance(instance)
 
         # All good? Send!
-        if (
-            instance
-            and instance.online()
-            and instance.inbox
-            and not instance_banned(instance.inbox)
-        ):
-            if (
-                creator.instance_id != instance.id
-            ):  # don't send it to the instance that hosts the creator as presumably they already have the content
-                if can_batch and instance.software in ("piefed", "pylova"):
-                    db.session.add(
-                        ActivityBatch(
-                            instance_id=instance.id,
-                            community_id=community.id,
-                            payload=activity,
-                        )
-                    )
-                    db.session.commit()
+        if instance and instance.online() and instance.inbox and not instance_banned(instance.inbox):
+            if creator.instance_id != instance.id:  # don't send it to the instance that hosts the creator as presumably they already have the content
+                if can_batch and (instance.software == 'piefed' or instance.software == 'pylova'):
+                    batched.append(ActivityBatch(instance_id=instance.id, community_id=community.id,
+                                                 payload=activity))
                 else:
                     if (
                         current_app.config["NOTIF_SERVER"]
@@ -3344,6 +3321,10 @@ def announce_activity_to_followers(
                             community.ap_profile_id,
                             announce_activity,
                         )
+
+    if batched:
+        db.session.add_all(batched)
+        db.session.commit()
 
     if len(send_async):
         from app import redis_client
@@ -3528,9 +3509,22 @@ def comment_ap(comment_id):
     if is_activitypub_request():
         if reply.community.local_only or reply.community.private:
             abort(403)
+        # Upstream dropped this check in v1.8.0 (449ffac0d, "gallery posts") with
+        # no stated reason; the fork keeps it. requestor_domain() comes from the
+        # User-Agent, so this is exposure reduction, not authentication.
         if reply.author.has_blocked_instance(find_instance_id(requestor_domain())):
             return make_response(f"Author has blocked {requestor_domain()}"), 401
-        reply_data = comment_model_to_json(reply) if request.method == "GET" else []
+        if reply.deleted:
+            reply_data = {
+                "@context": [
+                    "https://join-lemmy.org/context.json",
+                    "https://www.w3.org/ns/activitystreams"
+                ],
+                "id": reply.ap_id,
+                "type": "Tombstone"
+            }
+        else:
+            reply_data = comment_model_to_json(reply) if request.method == 'GET' else []
         resp = jsonify(reply_data)
         resp.content_type = "application/activity+json"
         if reply.author.has_blocked_instances():
@@ -3565,16 +3559,23 @@ def post_ap(post_id):
                 or post.status < POST_STATUS_PUBLISHED
             ):
                 abort(403)
+            # See comment_ap: fork keeps the author-blocked-instance check.
             if post.author.has_blocked_instance(find_instance_id(requestor_domain())):
                 return make_response(f"Author has blocked {requestor_domain()}"), 401
-            if post.community.local_only or post.community.private:
-                abort(403)
-
-            if request.method == "GET":
-                post_data = post_to_page(post)
-                post_data["@context"] = default_context()
-            else:  # HEAD request
-                post_data = []
+            post_data = []
+            if post.deleted:
+                post_data = {
+                  "@context": [
+                    "https://join-lemmy.org/context.json",
+                    "https://www.w3.org/ns/activitystreams"
+                  ],
+                  "id": post.ap_id,
+                  "type": "Tombstone"
+                }
+            else:
+                if request.method == 'GET':
+                    post_data = post_to_page(post)
+                    post_data['@context'] = default_context()
             resp = jsonify(post_data)
             resp.content_type = "application/activity+json"
             resp.headers.set("Cache-Control", "public, max-age=120")
@@ -4498,7 +4499,118 @@ def feed_followers(actor):
             abort(404)
 
 
-@bp.route("/activitypub/externalInteraction", methods=["GET"])
+# blocklists
+@bp.route('/b/<actor>', methods=['GET'])
+def blocklist_profile(actor):
+    """ Requests to this endpoint can be for a JSON representation of the blocklist, or an HTML rendering of it.
+        The two types of requests are differentiated by the header """
+    actor = actor.strip().lower()
+    if '@' in actor:
+        if is_activitypub_request():
+            abort(400)  # don't provide activitypub info for remote blocklists
+        blocklist: Blocklist = db.session.query(Blocklist).filter_by(ap_id=actor).first()
+    else:
+        blocklist: Blocklist = db.session.query(Blocklist).filter_by(machine_name=actor, ap_id=None).first()
+    if blocklist is None:
+        abort(404)
+
+    if is_activitypub_request():
+        actor_url = blocklist.public_url()
+        owner = db.session.query(User).get(blocklist.user_id)
+        actor_data = {"@context": default_context(),
+                      "type": "Blocklist",
+                      "id": actor_url,
+                      "name": blocklist.title,
+                      "preferredUsername": blocklist.machine_name,
+                      "inbox": f"{actor_url}/inbox",
+                      "outbox": f"{actor_url}/outbox",
+                      "followers": f"{actor_url}/followers",
+                      "following": f"{actor_url}/following",
+                      "moderators": f"{actor_url}/moderators",
+                      "attributedTo": owner.public_url(),
+                      "url": actor_url,
+                      "publicKey": {
+                          "id": f"{actor_url}#main-key",
+                          "owner": actor_url,
+                          "publicKeyPem": blocklist.public_key
+                      },
+                      "endpoints": {
+                          "sharedInbox": f"{current_app.config['SERVER_URL']}/inbox"
+                      },
+                      "published": ap_datetime(blocklist.created_at),
+                      "updated": ap_datetime(blocklist.last_edit),
+                      }
+        if blocklist.description_html:
+            actor_data["summary"] = blocklist.description_html
+            actor_data['source'] = {'content': blocklist.description, 'mediaType': 'text/markdown'}
+        resp = _activitypub_response(actor_data, max_age=5)
+        resp.headers.set('Link', f'<{actor_url}>; rel="alternate"; type="text/html"')
+        return resp
+    else:  # browser request - return html
+        return show_blocklist(blocklist)
+
+
+@bp.route('/b/<actor>/inbox', methods=['POST'])
+def blocklist_inbox(actor):
+    return shared_inbox()
+
+
+@bp.route('/b/<actor>/outbox', methods=['GET'])
+def blocklist_outbox(actor):
+    # every AP actor has to have an /outbox. Changes to the list are only sent to subscribers so this is always empty.
+    blocklist = _local_blocklist_or_404(actor)
+    return _activitypub_response({
+        "@context": default_context(),
+        "id": f"{blocklist.public_url()}/outbox",
+        "type": "OrderedCollection",
+        "totalItems": 0,
+        "orderedItems": []
+    })
+
+
+@bp.route('/b/<actor>/following', methods=['GET'])
+def blocklist_following(actor):
+    # The accounts that are on the blocklist
+    blocklist = _local_blocklist_or_404(actor)
+    blocked_users = db.session.query(User).join(BlocklistItem, BlocklistItem.user_id == User.id).\
+        filter(BlocklistItem.blocklist_id == blocklist.id).order_by(desc(BlocklistItem.id)).all()
+    items = [u.public_url() for u in blocked_users]
+    return _activitypub_response({
+        "@context": default_context(),
+        "id": blocklist.ap_following_url,
+        "type": "Collection",
+        "totalItems": len(items),
+        "items": items
+    })
+
+
+@bp.route('/b/<actor>/moderators', methods=['GET'])
+def blocklist_moderators_route(actor):
+    blocklist = _local_blocklist_or_404(actor)
+    # currently blocklists only have the one owner, but lets make this a list in case we want to expand that in the future
+    moderators = [db.session.query(User).get(blocklist.user_id)]
+    return _activitypub_response({
+        "@context": default_context(),
+        "type": "OrderedCollection",
+        "id": f"{blocklist.public_url()}/moderators",
+        "totalItems": len(moderators),
+        "orderedItems": [moderator.public_url() for moderator in moderators]
+    })
+
+
+@bp.route('/b/<actor>/followers', methods=['GET'])
+def blocklist_followers(actor):
+    blocklist = _local_blocklist_or_404(actor)
+    return _activitypub_response({
+        "@context": default_context(),
+        "id": f'{blocklist.public_url()}/followers',
+        "type": "Collection",
+        "totalItems": db.session.query(BlocklistMember).filter_by(blocklist_id=blocklist.id).count(),
+        "items": []
+    }, max_age=15)
+
+
+@bp.route('/activitypub/externalInteraction', methods=['GET'])
 def activitypub_external_interaction():
     uri = request.args.get("uri")
     if uri:
