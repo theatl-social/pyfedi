@@ -229,6 +229,18 @@ The repository includes comprehensive test infrastructure:
 
 ### Merge History
 
+- **2026-12-31 -- slow site again: profile vote totals (deployed)**
+- `v1.9.4-peachpie-20261231` (`sha256:7d45fb87...`), pinned for `pyfed` and
+  `celery`. Rollback: `~/docker-compose.yml.bak-pre-votes-20261231`.
+- Every `/u/` page counted all of the user's votes (fork feature `d56eb1569`).
+  On the production vote tables a count can run for minutes; the DB pool filled
+  and the site returned 504.
+- **Owner-approved change:** vote totals show only to signed-in users and are
+  cached for an hour. A first view of a heavy voter is still slow; an index on
+  `(user_id, effect)` is the next step if that bites.
+- The `ruff-format` pre-commit hook restyles all of `app/models.py`; this change
+  was committed with `SKIP=ruff-format` to keep the upstream diff small.
+
 - **2026-12-30 -- slow site: emoji pattern cache (deployed)**
 - Branch `20261230/emoji-pattern-cache` (`37f39ea18`), image
   `v1.9.4-peachpie-20261230` (`sha256:241283f1...`), pinned for `pyfed` and
