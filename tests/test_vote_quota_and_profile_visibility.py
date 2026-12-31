@@ -206,9 +206,7 @@ def test_inbound_votes_stop_when_quota_is_exceeded(
     liked.vote.assert_not_called()
 
 
-def test_anonymous_profile_shows_vote_totals_without_sensitive_metadata(
-    app, monkeypatch
-):
+def test_anonymous_profile_hides_vote_totals_and_sensitive_metadata(app, monkeypatch):
     from datetime import datetime, timezone
 
     from flask import render_template
@@ -311,7 +309,7 @@ def test_anonymous_profile_shows_vote_totals_without_sensitive_metadata(
         template = app.jinja_env.get_template("user/show_profile.html")
         html = "".join(template.blocks["app_content"](template.new_context(context)))
 
-    assert "7 / 3" in html
+    assert "7 / 3" not in html
     assert "REFERRER-SHOULD-STAY-PRIVATE" not in html
     assert "IP-SHOULD-STAY-PRIVATE" not in html
     assert "COUNTRY-SHOULD-STAY-PRIVATE" not in html
@@ -320,27 +318,34 @@ def test_anonymous_profile_shows_vote_totals_without_sensitive_metadata(
     assert "REPUTATION-SHOULD-STAY-PRIVATE" not in html
 
 
-def test_profile_vote_totals_partial_needs_no_authenticated_viewer(app):
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_profile_vote_totals_are_only_counted_for_signed_in_viewers(app, signed_in):
+    """Counting votes is slow on large tables, so crawlers must not trigger it."""
     from flask import render_template
 
+    calls = []
     user = SimpleNamespace(
-        get_num_upvotes=lambda: 7,
-        get_num_downvotes=lambda: 3,
+        get_num_upvotes=lambda: calls.append("up") or 7,
+        get_num_downvotes=lambda: calls.append("down") or 3,
     )
-    with app.app_context():
-        html = render_template("user/_profile_vote_totals.html", user=user)
+    with app.test_request_context("/"):
+        html = render_template(
+            "user/_profile_vote_totals.html",
+            user=user,
+            current_user=SimpleNamespace(is_authenticated=signed_in),
+        )
 
-    assert "Votes" in html
-    assert "7 / 3" in html
+    assert ("7 / 3" in html) is signed_in
+    assert calls == (["up", "down"] if signed_in else [])
 
 
-def test_profile_includes_public_vote_totals_before_admin_only_metadata():
+def test_profile_includes_vote_totals_before_admin_only_metadata():
     template = Path("app/templates/user/show_profile.html").read_text()
-    public_totals = '{% include "user/_profile_vote_totals.html" %}'
+    totals = '{% include "user/_profile_vote_totals.html" %}'
     admin_block = (
         "{% if current_user.is_authenticated and "
         "current_user.get_id() in admin_ids -%}"
     )
 
-    assert public_totals in template
-    assert template.index(public_totals) < template.index(admin_block)
+    assert totals in template
+    assert template.index(totals) < template.index(admin_block)

@@ -2150,7 +2150,7 @@ wheels = [
 
 [[package]]
 name = "pyfedi"
-version = "1.9.4+peachpie.20261230"
+version = "1.9.4+peachpie.20261231"
 source = { editable = "." }
 dependencies = [
     { name = "arrow" },

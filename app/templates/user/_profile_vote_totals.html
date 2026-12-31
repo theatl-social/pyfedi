@@ -1,1 +1,3 @@
+{% if current_user.is_authenticated -%}
 {{ _('Votes') }}: {{ user.get_num_upvotes() }} / {{ user.get_num_downvotes() }}<br />
+{% endif -%}

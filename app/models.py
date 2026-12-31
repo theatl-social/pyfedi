@@ -1427,6 +1427,9 @@ class User(UserMixin, db.Model):
         """), {"attitude": new_attitude, "user_id": self.id})
         # Note: Caller is responsible for committing
 
+    # Counting a heavy voter's rows takes minutes on a large vote table. Only
+    # signed-in viewers are shown these totals, and they are cached for an hour.
+    @cache.memoize(timeout=3600)
     def get_num_upvotes(self):
         post_votes = db.session.execute(
             text('SELECT COUNT(*) FROM "post_vote" WHERE user_id = :user_id AND effect > 0'),
@@ -1436,6 +1439,7 @@ class User(UserMixin, db.Model):
             {'user_id': self.id}).scalar()
         return post_votes + post_reply_votes
 
+    @cache.memoize(timeout=3600)
     def get_num_downvotes(self):
         post_votes = db.session.execute(
             text('SELECT COUNT(*) FROM "post_vote" WHERE user_id = :user_id AND effect < 0'),
