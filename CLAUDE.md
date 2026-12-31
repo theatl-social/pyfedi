@@ -237,10 +237,18 @@ The repository includes comprehensive test infrastructure:
   Backport of upstream `b00f1065c` (in v1.9.10).
 - Built on a Mac (`docker buildx --platform linux/amd64`, binaries checked with
   `file`) because GitHub Actions runners were delayed.
-- **Still open:** web DB pool is 2+5 per process against 16 threads;
-  `/api/alpha/post/list` takes 15-40 s on a cold query (old image too); a
-  crawler with a `Firefox/162.0` UA walks every filter URL; `ops/watchdog/` is
-  written but not deployed.
+- **Feed indexes:** all six `ix_post_feed_*` were missing in production although
+  `e4935b360d97` was recorded as applied. Built by hand with `CONCURRENTLY`; the
+  feed id query went from 6.0 s to 2 ms.
+- **Crawler:** Cloudflare rule "Challenge PeachPie Firefox/162 filter crawler"
+  challenges that exact User-Agent on query-string `GET`s (not `/api/`, inbox or
+  ActivityPub).
+- **Watchdog:** `ops/watchdog/` is deployed as the `watchdog` service and alerts to
+  Google Chat (webhook in `~/.env.watchdog`). It shares the host, so it cannot
+  report the host being down.
+- **Still open:** web DB pool is 2+5 per process against 16 threads (not raised:
+  the pgbouncer limits are unknown); `/home/active/popular` took 4.1 s once; no
+  off-host uptime check.
 
 - **2026-12-08 -- upstream PieFed v1.9.4**
 - Branch: `20261208/merge-upstream-v194`; upstream tag `v1.9.4` (`0cb54417e`,
